@@ -44,6 +44,7 @@ Comment=Unofficial Deezer player
 Comment[es]=Reproductor no oficial de Deezer
 Exec="$home/bin/bleedzer"
 Icon=bleedzer
+StartupWMClass=Bleedzer
 Categories=AudioVideo;Audio;Player;
 Keywords=deezer;music;podcast;
 END
