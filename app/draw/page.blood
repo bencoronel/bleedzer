@@ -4,11 +4,14 @@ namespace bleedzer
 /// A picture, whose corners are already cut, or its empty box.
 pub fn cover(s: State, mut v: ui.View<Msg>, key: str, url: str, px: u64, side: f32, radius: f32) {
     let image = s.images.lookup(cover_key(url, px)) ?? ui.ImageId.none()
+    // The one of the card that led here, until the big one comes.
+    if image.is_none() && px == HERO { image = s.images.lookup(cover_key(url, CARD)) ?? ui.ImageId.none() }
     if image.is_none() {
         let st = v.style(ui.Style { bg: .Some(s.look.raised), radius })
         v.rect(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st })
     } else {
-        v.image(key, ui.Size { w: side, h: side }, image)
+        // Of its own name, so that it fades in where the empty box was.
+        v.image_styled("$key:on", ui.Size { w: side, h: side }, image, v.style(ui.Style { fade_enter: true }))
     }
 }
 
@@ -25,7 +28,7 @@ pub fn page(s: State, mut v: ui.View<Msg>) {
         return
     }
     let .Some(p) = s.page else {
-        if s.loading { notice(mut v, s.look, s.look.tr("Loading…"), "", false) } else { notice(mut v, s.look, s.look.tr("Nothing here yet"), "", false) }
+        if s.loading { skeleton(s, mut v) } else { notice(mut v, s.look, s.look.tr("Nothing here yet"), "", false) }
         return
     }
     match s.layout() {
@@ -34,6 +37,65 @@ pub fn page(s: State, mut v: ui.View<Msg>) {
         .Shelves => shelf_page(s, p, mut v)
     }
 }
+
+/// The shape of the page that is on its way, where its parts will stand.
+priv fn skeleton(s: State, mut v: ui.View<Msg>) {
+    let layout = s.layout()
+    let hero = layout == .Tracks || s.place is .Artist(_) || s.place is .Profile(_)
+    let round = s.place is .Artist(_) || s.place is .Profile(_)
+    let edge = if layout == .Tracks { PAD } else { PAD - CARD_PAD }
+    v.col("waits", ui.Box { h: .Fill, style: v.style(ui.Style { fade_enter: true, clip_children: true }) }) { mut v =>
+        v.describe_live_polite()
+        v.describe(0, s.look.tr("Loading…"))
+        let breath = v.style(ui.Style { opacity: if s.beat { 0.5 } else { 1.0 }, transition: .Curve(motion.DRIFT.enter) })
+        v.col("in", ui.Box { style: breath, pad: ui.Insets { left: edge, top: 24.0, right: edge, bottom: 0.0 } }) { mut v =>
+            if hero {
+                let side = s.hero_w()
+                v.row("hero", ui.Box { h: .Fixed { pt: side }, gap: 32.0, align: .Center, pad: ui.Insets.xy(PAD - edge, 0.0) }) { mut v =>
+                    bone(mut v, s.look, "art", side, side, if round { side / 2.0 } else { 16.0 })
+                    v.col("names", ui.Box { gap: 14.0 }) { mut v =>
+                        bone(mut v, s.look, "t", 320.0, 36.0, 8.0)
+                        bone(mut v, s.look, "s", 180.0, 14.0, 6.0)
+                    }
+                }
+                v.spacer("acts", .Fill, .Fixed { pt: if layout == .Tracks { 152.0 } else { 96.0 } })
+            } else if s.place != .Home {
+                // 36 points are the padding over it and that of the first row.
+                v.row("name", ui.Box { h: .Fixed { pt: if layout == .Grid { s.head_h() - 36.0 } else { 80.0 } }, pad: ui.Insets.xy(CARD_PAD, 0.0) }) { mut v => bone(mut v, s.look, "t", 240.0, 36.0, 8.0) }
+            }
+            if layout == .Tracks {
+                for i in 0..(s.height / TRACK_H).to_u64() {
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: TRACK_H }, gap: 12.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                        bone(mut v, s.look, "c", 40.0, 40.0, 7.0)
+                        // Names are of any length.
+                        bone(mut v, s.look, "t", 140.0 + (i * 53 % 120).to_f32(), 14.0, 6.0)
+                    }
+                }
+                return
+            }
+            for r in 0..(s.height / (ART_W + 100.0)).to_u64() + 1 {
+                v.col_ix(r, ui.Box { h: if layout == .Grid { .Fixed { pt: s.card_h } } else { .Hug }, gap: 14.0, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+                    if layout == .Shelves { v.row("name", ui.Box { pad: ui.Insets.xy(CARD_PAD, 0.0) }) { mut v => bone(mut v, s.look, "t", 200.0, 20.0, 6.0) } }
+                    v.row("line", ui.Box {}) { mut v =>
+                        for i in 0..s.per_row() {
+                            v.col_ix(i, ui.Box { w: .Fixed { pt: CARD_W }, gap: 10.0, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
+                                bone(mut v, s.look, "c", ART_W, ART_W, 8.0)
+                                bone(mut v, s.look, "t", 120.0, 14.0, 6.0)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn bone(mut v: ui.View<Msg>, look: Look, key: str, w: f32, h: f32, radius: f32) {
+    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(look.raised), radius }) })
+}
+
+/// How far the page is drawn on its way to where it was scrolled. Each visit has its own, which starts where it stands.
+priv fn glide(s: State, mut v: ui.View<Msg>) -> f32 { v.spring("y${s.visits}", std.num.min(s.scroll, s.max_scroll()), motion.LEAD) }
 
 priv fn notice(mut v: ui.View<Msg>, look: Look, head: str, more: str, retry: bool) {
     v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
@@ -139,7 +201,7 @@ priv fn filter_field(s: State, mut v: ui.View<Msg>, label: str) {
 
 /// What a row of a list shows besides the name.
 @derive(Copy)
-priv struct Columns { names: bool = false, day: bool = false, album: bool = false, numbers: bool = false, why: bool = false, drop: bool = false }
+priv struct Columns { names: bool = false, day: bool = false, album: bool = false, numbers: bool = false, why: bool = false, drop: bool = false, grip: bool = false }
 
 priv fn columns_of(s: State, p: model.Page) -> Columns {
     let w = s.content_w()
@@ -148,16 +210,16 @@ priv fn columns_of(s: State, p: model.Page) -> Columns {
         .Album(_) => Columns { numbers: true },
         .Show(_) => Columns { day },
         .Taste { out, .. } => Columns { names: w >= 760.0, album: w >= 760.0, why: !out, drop: true },
-        _ => Columns { names: w >= 760.0, album: w >= 760.0, day: day && w >= 900.0 },
+        _ => Columns { names: w >= 760.0, album: w >= 760.0, day: day && w >= 900.0, grip: s.movable() },
     }
 }
 
 priv fn track_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
     let cols = columns_of(s, p)
     let (view, all) = s.list_view()
-    let at = s.list_at(s.rows())
-    let (first, end) = s.visible(s.rows())
-    v.row("body", ui.Box { h: .Fixed { pt: view } }) { mut v =>
+    let at = s.list_from(s.rows(), glide(s, mut v))
+    let (first, end) = rows_of(at)
+    v.row("body", ui.Box { h: .Fixed { pt: view }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
         let clip = v.style(ui.Style { clip_children: true })
         v.list("list", ui.Box { h: .Fill, style: clip, pad: ui.Insets.xy(PAD, 0.0) }, at) { mut v =>
             if at.first == 0 && p.place is .Search(_) {
@@ -187,8 +249,12 @@ priv fn track_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
             for i in first..end {
                 if s.heading(i) is .Some(age) {
                     v.row_ix(i + 1, ui.Box { h: .Fixed { pt: TRACK_H }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => one_in(mut v, "t", age, s.look.ink, 14.0, SEMI) }
+                } else if cols.grip {
+                    let row = s.shown_at(i)
+                    track_row(s, mut v, row, row + 1, p.tracks[row], cols)
                 } else { track_row(s, mut v, s.row_at(i), i + 1, p.tracks[s.row_at(i)], cols) }
             }
+            if dragged_away(s, first, end) is .Some(i) { if cols.grip && i < p.tracks.len() { track_row(s, mut v, i, i + 1, p.tracks[i], cols, 0.0) } }
         }
         wheel(mut v)
         moving_bar(s, mut v, view, s.max_scroll(), std.num.min(s.scroll, s.max_scroll())) { r => .ScrollTo(r) }
@@ -213,6 +279,7 @@ priv fn column_name(s: State, mut v: ui.View<Msg>, key: str, name: str, by: By, 
 priv fn column_names(s: State, mut v: ui.View<Msg>, cols: Columns, first: str) {
     let look = s.look
     v.row("columns", ui.Box { h: .Fixed { pt: 55.0 }, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center }) { mut v =>
+        if cols.grip { v.spacer("g", .Fixed { pt: 20.0 }, .Fixed { pt: 1.0 }) }
         column_name(s, mut v, "t", first, .Song, .Fill)
         if cols.names { column_name(s, mut v, "a", look.tr("ARTIST"), .Artist, .Fixed { pt: NAMES_W }) }
         if cols.album { column_name(s, mut v, "b", look.tr("ALBUM"), .Album, .Fixed { pt: NAMES_W }) }
@@ -238,11 +305,11 @@ pub fn moving_bar(s: State, mut v: ui.View<Msg>, view: f32, most: f32, at: f32, 
     v.row("over", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: view }, style: fade }) { mut v => if bar > 0.01 { scrollbar(mut v, s.look, view, most, at, send) } }
 }
 
-/// Something of any height that scrolls under its bar. The wheel says how tall it is.
-pub fn slide(s: State, mut v: ui.View<Msg>, key: str, view: f32, most: f32, at: f32, gap: f32, by: fn(f32, f32) -> Msg, to: fn(f32) -> Msg, body: (mut ui.View<Msg>) -> ()) {
-    v.stack(key, ui.Box { h: .Fixed { pt: view } }) { mut v =>
+/// Something of any height, drawn at `y` on its way to `at`, that scrolls under its bar. The wheel says how tall it is.
+pub fn slide(s: State, mut v: ui.View<Msg>, key: str, view: f32, most: f32, at: f32, y: f32, gap: f32, by: fn(f32, f32) -> Msg, to: fn(f32) -> Msg, body: (mut ui.View<Msg>) -> ()) {
+    v.stack(key, ui.Box { h: .Fixed { pt: view }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
         let clip = v.style(ui.Style { clip_children: true })
-        v.list("list", ui.Box { h: .Fill, style: clip }, ui.ListAt { first: 0, end: 1, anchor: 0, top: -at, sticky: .None, count: 1 }) { mut v =>
+        v.list("list", ui.Box { h: .Fill, style: clip }, ui.ListAt { first: 0, end: 1, anchor: 0, top: -y, sticky: .None, count: 1 }) { mut v =>
             v.col("all", ui.Box { gap }) { mut v => body(mut v) }
             // Measured before the wheel turns over a button, which cannot tell.
             let unknown = s.panel == .Closed && s.layout() == .Shelves
@@ -261,7 +328,8 @@ pub fn slide(s: State, mut v: ui.View<Msg>, key: str, view: f32, most: f32, at: 
 /// A page of sections.
 pub fn sections(s: State, mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
     let most = s.max_scroll()
-    slide(s, mut v, key, s.list_view().0, most, std.num.min(s.scroll, most), 0.0, { by, tall => .SlideBy { by, tall } }, { r => .ScrollTo(r) }, body)
+    let y = glide(s, mut v)
+    slide(s, mut v, key, s.list_view().0, most, std.num.min(s.scroll, most), y, 0.0, { by, tall => .SlideBy { by, tall } }, { r => .ScrollTo(r) }, body)
 }
 
 /// Beside a part `view` high that stands at `at` of `most`.
@@ -299,13 +367,15 @@ pub fn name_line(mut v: ui.View<Msg>, look: Look, name: str, color: ui.Color, ex
 }
 
 /// Row `i` of its page, shown in the place `slot` of the list.
-priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, slot: u64, t: model.Track, cols: Columns) {
+priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, slot: u64, t: model.Track, cols: Columns, h: f32 = TRACK_H) {
     let playing = if s.playing.track is .Some(x) { x.id == t.id } else { false }
-    let st = v.style(hit_style(s.look, .None, 12.0))
+    let st = v.style(if cols.grip { drag_style(s, i) } else { hit_style(s.look, .None, 12.0) })
     let name = if !t.playable { s.look.muted } else if playing { s.look.ember } else { s.look.ink }
     let more = if playing { s.look.ember } else { s.look.ink }
-    v.row_ix(slot, ui.Box { h: .Fixed { pt: TRACK_H }, gap: 12.0, align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+    v.row_ix(slot, ui.Box { h: .Fixed { pt: h }, gap: 12.0, align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        if cols.grip { v.on_drag { e => drag_step(s, i, e, .Some(.PlayRow(i))) } }
         v.on_click(.PlayRow(i))
+        if cols.grip { grip(s, mut v, i) }
         track_art(s, mut v, t, playing, 40.0)
         v.col("t", ui.Box { gap: 1.0 }) { mut v =>
             name_line(mut v, s.look, if cols.numbers { "${i + 1}. ${t.title}" } else { t.title }, name, t.explicit, s.look.muted)
@@ -401,7 +471,7 @@ priv fn lead(c: model.Card) -> Msg {
 
 /// What the round button on a card plays.
 priv fn sound_of(p: model.Place) -> Option<model.Place> {
-    match p { .Album(_) | .Playlist(_) | .Show(_) | .Mix(_) => .Some(p.clone()), .Artist(id) => .Some(.Mix("artist:$id")), _ => .None }
+    match p { .Album(_) | .Playlist(_) | .Loved | .Show(_) | .Mix(_) => .Some(p.clone()), .Artist(id) => .Some(.Mix("artist:$id")), _ => .None }
 }
 
 priv fn white_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, move msg: Msg, ink: ui.Color = black()) {
@@ -415,7 +485,7 @@ priv fn white_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon
 
 priv fn card(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card, h: f32) {
     let over = v.hover_within(v.id_at("card", i))
-    let st = v.style(ui.Style { hover_bg: .Some(s.look.surface), pressed_bg: .Some(s.look.surface), ..hit_style(s.look, .None, 12.0) })
+    let st = v.style(ui.Style { hover_bg: .Some(s.look.surface), pressed_bg: .Some(s.look.raised), ..hit_style(s.look, .None, 12.0) })
     v.col_at("card", i, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: h - 8.0 }, gap: 2.0, style: st, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
         v.on_click(lead(c))
         v.describe_click_label(c.title)
@@ -424,6 +494,9 @@ priv fn card(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card, h: f32) {
             if over {
                 v.row("acts", ui.Box { h: .Fill, align: .End, gap: 8.0, justify: if c.round { .Center } else { .Start }, pad: ui.Insets.all(10.0) }) { mut v =>
                     if sound_of(c.place) is .Some(p) { white_button(mut v, s.look, "play", s.look.tr("Play"), .Play, .PlayPlace(p)) }
+                    if c.mine && s.account.is_some() {
+                        if c.place is .Playlist(id) { white_button(mut v, s.look, "delete", s.look.tr("Delete playlist"), .Trash, .Over(.DeleteList { id: id.clone(), name: c.title.clone() })) }
+                    }
                     if c.place is .Artist(id) && s.place is .Taste { .. } { white_button(mut v, s.look, "drop", drop_word(s), .Close, .Ban { id: id.clone(), artist: true }) } else if s.account.is_some() && !c.mine {
                         if c.place is .Album(_) || c.place is .Artist(_) || c.place is .Playlist(_) || c.place is .Show(_) {
                             let kept = s.kept.contains(c.place)
@@ -492,10 +565,10 @@ priv fn grid_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
     let per = s.per_row()
     let rows = (s.cards.len() + per - 1) / per
     let (view, _) = s.list_view()
-    let at = s.list_at(rows)
-    let (first, end) = s.visible(rows)
+    let at = s.list_from(rows, glide(s, mut v))
+    let (first, end) = rows_of(at)
     let h = s.card_h
-    v.row("body", ui.Box { h: .Fixed { pt: view } }) { mut v =>
+    v.row("body", ui.Box { h: .Fixed { pt: view }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
         let clip = v.style(ui.Style { clip_children: true })
         v.list("list", ui.Box { h: .Fill, style: clip, pad: ui.Insets.xy(PAD - CARD_PAD, 0.0) }, at) { mut v =>
             if at.first == 0 {
@@ -544,10 +617,21 @@ priv fn tiles(s: State, k: u64, tracks: Vec<model.Track>, mut v: ui.View<Msg>) {
     }
 }
 
+/// How far the cards of a shelf come from as it turns to `from`.
+priv const TURN: f32 = 32.0
+
+/// The part of a shelf that turns: what it turns to fades in from the side it was on.
+priv fn turning(mut v: ui.View<Msg>, from: u64, per: u64, body: (mut ui.View<Msg>) -> ()) {
+    let to = from.to_f32()
+    let off = std.num.clamp((to - v.spring("turn", to, motion.SNAP)) / per.to_f32(), -1.0, 1.0)
+    let st = v.style(ui.Style { opacity: 1.0 - off.abs() })
+    v.col("turn", ui.Box { gap: 8.0, style: st, pad: ui.Insets { left: TURN + off * TURN, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
 /// The name of a shelf, where to see it whole, and the arrows that turn it.
 priv fn shelf_head(s: State, mut v: ui.View<Msg>, k: u64, sh: model.Shelf, n: u64, per: u64) {
     let (from, end) = s.shown(k, n, per)
-    v.row("t", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets.xy(CARD_PAD, 0.0) }) { mut v =>
+    v.row("t", ui.Box { align: .Center, gap: 12.0, pad: ui.Insets { left: TURN + CARD_PAD, top: 0.0, right: CARD_PAD, bottom: 0.0 } }) { mut v =>
         v.col("names", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
             title(mut v, s.look, "t", sh.title, 20.0)
             if !sh.sub.is_empty() { say(mut v, "s", sh.sub, s.look.muted, 13.0) }
@@ -566,33 +650,47 @@ priv fn shelf(s: State, mut v: ui.View<Msg>, k: u64, sh: model.Shelf) {
     let coloured = !cards.is_empty() && cards[0].color.is_some()
     let whole = sh.wrap || s.tab > 0
     let per = if coloured { std.num.max(((s.content_w() - PAD * 2.0 + 16.0) / (TILE_W + 16.0)).to_u64(), 1) } else { s.per_row() }
-    v.col_ix(k, ui.Box { gap: 8.0, pad: ui.Insets.xy(PAD - CARD_PAD, 12.0) }) { mut v =>
+    v.col_ix(k, ui.Box { gap: 8.0, pad: ui.Insets { left: PAD - CARD_PAD - TURN, top: 12.0, right: PAD - CARD_PAD, bottom: 12.0 } }) { mut v =>
         shelf_head(s, mut v, k, sh, if cards.is_empty() { sh.tracks.len() } else { cards.len() }, if cards.is_empty() { s.tiles_per() * 3 } else { per })
-        if !sh.tracks.is_empty() { tiles(s, k, sh.tracks, mut v) }
+        if !sh.tracks.is_empty() {
+            let many = s.tiles_per() * 3
+            turning(mut v, s.shown(k, sh.tracks.len(), many).0, many) { mut v => tiles(s, k, sh.tracks, mut v) }
+        }
         if cards.is_empty() { return }
         let (from, end): (u64, u64) = if whole { (0, std.num.min(cards.len(), MOST)) } else { s.shown(k, cards.len(), per) }
         let h = cards_h(cards)
-        for r in 0..(end - from + per - 1) / per {
-            let pad = if coloured { ui.Insets.xy(CARD_PAD, 4.0) } else { ui.Insets.xy(0.0, 0.0) }
-            v.row_at("line", r, ui.Box { gap: if coloured { 16.0 } else { 0.0 }, pad }) { mut v =>
-                for i in from + r * per..std.num.min(from + (r + 1) * per, end) {
-                    if coloured { tile(s, mut v, i, cards[i]) } else { card(s, mut v, i, cards[i], h) }
+        turning(mut v, from, per) { mut v =>
+            for r in 0..(end - from + per - 1) / per {
+                let pad = if coloured { ui.Insets.xy(CARD_PAD, 4.0) } else { ui.Insets.xy(0.0, 0.0) }
+                v.row_at("line", r, ui.Box { gap: if coloured { 16.0 } else { 0.0 }, pad }) { mut v =>
+                    for i in from + r * per..std.num.min(from + (r + 1) * per, end) {
+                        if coloured { tile(s, mut v, i, cards[i]) } else { card(s, mut v, i, cards[i], h) }
+                    }
                 }
             }
         }
     }
 }
 
+priv const TAB_GAP: f32 = 24.0
+
 priv fn tab_bar(s: State, names: Vec<str>, mut v: ui.View<Msg>, pad: f32 = PAD) {
-    v.row("tabs", ui.Box { h: .Fixed { pt: 44.0 }, gap: 24.0, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
-        for i in 0..names.len() {
-            let here = i == s.tab
-            let st = v.style(ui.Style { hover_bg: .None, ..hit_style(s.look, .None, 4.0) })
-            v.col_ix(i, ui.Box { w: .Hug, h: .Fill, gap: 6.0, justify: .End, style: st }) { mut v =>
-                v.on_click(.Tab(i))
-                v.text("t", names[i], text_style(mut v, if here { s.look.ink } else { s.look.muted }, 15.0, SEMI))
-                let edge = v.style(ui.Style { bg: .Some(if here { s.look.accent } else { ui.Color.clear() }) })
-                v.rect("u", ui.Box { h: .Fixed { pt: 2.0 }, style: edge })
+    let widths = [v.measure_text(n, ui.Font.sized(15.0, SEMI)) for n in names]
+    let (x, w): (f32, f32) = (pad, 0.0)
+    for i in 0..names.len() { if i < s.tab { x += widths[i] + TAB_GAP } else if i == s.tab { w = widths[i] } }
+    v.stack("tabs", ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
+        // One line for all of them, which goes from tab to tab. It lies under them, out of the way of a press.
+        let (x, w) = (v.spring("x", x, motion.SNAP), v.spring("w", w, motion.SNAP))
+        v.row("line", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("u", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(s.look.accent) }) })
+        }
+        v.row("names", ui.Box { h: .Fill, gap: TAB_GAP, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
+            for i in 0..names.len() {
+                let st = v.style(ui.Style { hover_bg: .None, ..hit_style(s.look, .None, 4.0) })
+                v.col_ix(i, ui.Box { w: .Hug, h: .Fill, justify: .End, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                    v.on_click(.Tab(i))
+                    v.text("t", names[i], text_style(mut v, if i == s.tab { s.look.ink } else { s.look.muted }, 15.0, SEMI))
+                }
             }
         }
     }

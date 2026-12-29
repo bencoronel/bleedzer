@@ -129,7 +129,7 @@ pub fn hit_style(look: Look, rest: Option<ui.Color>, radius: f32) -> ui.Style {
         radius
         bg: rest
         hover_bg: .Some(look.raised)
-        pressed_bg: .Some(look.raised)
+        pressed_bg: .Some(look.line)
         border_w: 2.0
         border: .Some(ui.Color.clear())
         pressed_border: .Some(look.ember)
@@ -203,7 +203,7 @@ pub fn pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, m
 }
 
 @derive(Copy, Eq)
-pub enum Icon { Play, Pause, Next, Previous, Shuffle, Repeat, RepeatOne, Heart, HeartFull, Search, Home, Flow, Album, Artist, Queue, Words, Volume, Plus, Back, Close, Grid, Then, Clock, Mic, Compass, Podcast, Fold, Dots, Down, Right, Stack, Sliders, Check, Gear, HomeFull, GridFull, AlbumFull, ArtistFull, PodcastFull, Bell, Pin, Unpin, Muted, Grip, Link, Trash }
+pub enum Icon { Play, Pause, Next, Previous, Shuffle, Repeat, RepeatOne, Heart, HeartFull, Search, Home, Flow, Album, Artist, Queue, Words, Plus, Back, Close, Grid, Then, Clock, Mic, Compass, Podcast, Fold, Dots, Down, Right, Stack, Sliders, Check, Gear, HomeFull, GridFull, AlbumFull, ArtistFull, PodcastFull, Bell, Pin, Unpin, Grip, Link, Trash }
 
 /// Names what was just closed, `key`, once the pointer rests on it. Only the nearest `on_input` hears the wheel, so it is handed on: `Roll`.
 pub fn hint(mut v: ui.View<Msg>, key: str, label: str) {
@@ -232,9 +232,9 @@ pub fn icon_box(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Ico
     }
 }
 
-/// The round red button that plays.
-pub fn play_button(mut v: ui.View<Msg>, look: Look, key: str, side: f32, on: bool, move msg: Msg) {
-    let st = v.style(red_style(look, side / 2.0))
+/// The round red button that plays. While what it plays is waited for, it breathes with `beat`.
+pub fn play_button(mut v: ui.View<Msg>, look: Look, key: str, side: f32, on: bool, move msg: Msg, beat: Option<bool> = .None) {
+    let st = v.style(ui.Style { opacity: if beat == .Some(true) { 0.5 } else { 1.0 }, transition: if beat.is_some() { .Curve(motion.DRIFT.enter) } else { .Inherit }, ..red_style(look, side / 2.0) })
     v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(msg)
         v.describe_click_label(look.tr(if on { "Pause" } else { "Play" }))
@@ -247,8 +247,29 @@ pub fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui
     v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_icon(mut c, icon, size / 20.0, color) }
 }
 
+/// The speaker, with as many waves as it is loud; they fold away as it is muted, and a cross opens in their place.
+pub fn volume_icon(mut v: ui.View<Msg>, size: f32, color: ui.Color, volume: f32) {
+    let on = v.spring("on", if volume > 0.0 { 1.0 } else { 0.0 }, motion.SNAP)
+    let far = v.spring("far", if volume > 0.5 { 1.0 } else { 0.0 }, motion.SNAP)
+    v.canvas_static("i", ui.Size { w: size, h: size }) { mut c =>
+        let p = Pen { k: size / 20.0, color }
+        box(mut c, p, 1.5, 7.5, 5.0, 12.5); solid(mut c, p, 4.0, 7.5, 9.5, 3.0, 9.5, 17.0); solid(mut c, p, 4.0, 7.5, 9.5, 17.0, 4.0, 12.5)
+        wave(mut c, p, 4.6, on)
+        wave(mut c, p, 8.0, far * on)
+        let x = (1.0 - on) * 2.3
+        if x > 0.05 { stroke(mut c, p, 15.2 - x, 10.0 - x, 15.2 + x, 10.0 + x); stroke(mut c, p, 15.2 + x, 10.0 - x, 15.2 - x, 10.0 + x) }
+    }
+}
+
+/// An arc before the speaker, open as far as `open`.
+priv fn wave(mut c: ui.canvas.Ctx, p: Pen, r: f32, open: f32) {
+    if open < 0.05 { return }
+    let st = ui.canvas.StrokeStyle { width: 1.4 * p.k, ink: p.color, caps: ui.CAP_ROUND }
+    c.arc(ui.canvas.Pt.new(9.3 * p.k, 10.0 * p.k), r * p.k, -0.8 * open, 0.8 * open, st)
+}
+
 @derive(Copy)
-priv struct Pen { k: f32, color: ui.Color }
+struct Pen { k: f32, color: ui.Color }
 
 priv fn stroke(mut c: ui.canvas.Ctx, p: Pen, x0: f32, y0: f32, x1: f32, y1: f32) {
     let st = ui.canvas.StrokeStyle { width: 1.4 * p.k, ink: p.color, caps: ui.CAP_ROUND }
@@ -275,12 +296,12 @@ priv fn along(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
 }
 
-priv fn disc(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32) {
+fn disc(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32) {
     // A stroke as wide as the disc, that goes nowhere: its round ends are the disc.
     capsule(mut c, p, r * 2.0, x, y, x + 0.01, y)
 }
 
-priv fn capsule(mut c: ui.canvas.Ctx, p: Pen, w: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
+fn capsule(mut c: ui.canvas.Ctx, p: Pen, w: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
     let st = ui.canvas.StrokeStyle { width: w * p.k, ink: p.color, caps: ui.CAP_ROUND }
     c.line(ui.canvas.Pt.new(x0 * p.k, y0 * p.k), ui.canvas.Pt.new(x1 * p.k, y1 * p.k), st)
 }
@@ -377,10 +398,6 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, k: f32, color: ui.Color) {
             stroke(mut c, p, 3.0, 4.0, 17.0, 4.0); stroke(mut c, p, 3.0, 8.0, 13.0, 8.0)
             stroke(mut c, p, 3.0, 12.0, 17.0, 12.0); stroke(mut c, p, 3.0, 16.0, 10.0, 16.0)
         }
-        .Muted => {
-            box(mut c, p, 2.5, 7.5, 6.0, 12.5); solid(mut c, p, 5.0, 7.5, 11.0, 3.0, 11.0, 17.0); solid(mut c, p, 5.0, 7.5, 11.0, 17.0, 5.0, 12.5)
-            stroke(mut c, p, 13.5, 7.8, 17.9, 12.2); stroke(mut c, p, 17.9, 7.8, 13.5, 12.2)
-        }
         .Grip => for y in 0..3 { disc(mut c, p, 7.0, 4.5 + y.to_f32() * 5.5, 1.5); disc(mut c, p, 13.0, 4.5 + y.to_f32() * 5.5, 1.5) }
         .Link => {
             // Two halves of a chain, and what joins them.
@@ -392,10 +409,6 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, k: f32, color: ui.Color) {
             stroke(mut c, p, 3.5, 5.5, 16.5, 5.5); stroke(mut c, p, 7.5, 5.5, 8.0, 3.0); stroke(mut c, p, 8.0, 3.0, 12.0, 3.0); stroke(mut c, p, 12.0, 3.0, 12.5, 5.5)
             stroke(mut c, p, 5.0, 5.5, 5.8, 17.0); stroke(mut c, p, 5.8, 17.0, 14.2, 17.0); stroke(mut c, p, 14.2, 17.0, 15.0, 5.5)
             stroke(mut c, p, 8.3, 8.5, 8.6, 14.0); stroke(mut c, p, 11.7, 8.5, 11.4, 14.0)
-        }
-        .Volume => {
-            box(mut c, p, 2.5, 7.5, 6.0, 12.5); solid(mut c, p, 5.0, 7.5, 11.0, 3.0, 11.0, 17.0); solid(mut c, p, 5.0, 7.5, 11.0, 17.0, 5.0, 12.5)
-            stroke(mut c, p, 13.5, 7.0, 15.0, 10.0); stroke(mut c, p, 15.0, 10.0, 13.5, 13.0)
         }
         .Plus => { stroke(mut c, p, 10.0, 4.0, 10.0, 16.0); stroke(mut c, p, 4.0, 10.0, 16.0, 10.0) }
         .Then => { stroke(mut c, p, 3.0, 5.0, 14.0, 5.0); stroke(mut c, p, 3.0, 10.0, 9.0, 10.0); stroke(mut c, p, 3.0, 15.0, 9.0, 15.0); stroke(mut c, p, 14.0, 9.0, 14.0, 17.0); stroke(mut c, p, 11.0, 14.0, 14.0, 17.0); stroke(mut c, p, 17.0, 14.0, 14.0, 17.0) }

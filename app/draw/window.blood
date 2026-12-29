@@ -4,6 +4,9 @@ namespace bleedzer
 /// The graphics host holds 256 pictures.
 priv const PICTURES: u64 = 200
 
+/// How many pictures are asked for at once. The rest wait here and not in the line, so that those of a new page go first.
+priv const ON_WAY: u64 = 16
+
 /// The host's event for a new size, in sixteenths of a point.
 priv const RESIZED: u64 = 2
 
@@ -14,21 +17,27 @@ priv fn least(zoom: f32) -> ui.app.Size {
 }
 
 /// Sends out what `on` asked for and asks for the pictures that are missing.
-priv fn carry_out(mut s: State, lines: Lines) -> bool {
+priv fn carry_out(mut s: State, lines: Lines) -> bool needs { desk.Bell, std.sys.Env, std.sys.Fs } {
     let did = false
-    while !s.out.is_empty() {
+    while !s.waking && !s.out.is_empty() {
         let batch = std.mem.replace(mut s.out, [])
         for o in move batch {
             did = true
             match move o {
-                .Ask(a) => { let _ = lines.ask.send(move a) }
+                .Ask(a) => {
+                    let _ = lines.ask.send(move a)
+                    desk.Bell.ring(lines.porter)
+                }
                 .Deck(d) => { let _ = lines.deck.send(move d) }
+                .ForgetPages => { if (try forget_pages()) is .Err(_) { s.say("Could not delete the saved pages.") } }
             }
         }
     }
-    let wanted = s.wanted()
+    let wanted = if s.on_way < ON_WAY { s.wanted() } else { [] }
     for w in move wanted {
+        if s.on_way >= ON_WAY { break }
         did = true
+        s.on_way += 1
         s.images.insert(cover_key(w.url, w.size), ui.ImageId.none())
         let _ = lines.wants.send(move w)
     }
@@ -39,7 +48,7 @@ priv fn receive(mut s: State, lines: Lines, mut painted: Vec<Painted>) -> bool {
     let did = false
     while lines.news.try_recv() is .Ok(n) { s.hear(move n); did = true }
     while lines.told.try_recv() is .Ok(t) { s.told(move t); did = true }
-    while lines.painted.try_recv() is .Ok(p) { painted.push(move p); did = true }
+    while lines.painted.try_recv() is .Ok(p) { painted.push(move p); s.on_way -= std.num.min(s.on_way, 1); did = true }
     did
 }
 
@@ -55,7 +64,7 @@ priv fn State.look_at_clock(mut s: State) needs { std.sys.Clock } {
 priv fn State.tray_words(s: State) -> str {
     let love = if s.lovable() is .Some(t) { s.look.tr(if t.loved { "Remove from favorites" } else { "Add to favorites" }) } else { "" }
     let mute = s.look.tr(if s.playing.volume > 0.0 { "Mute" } else { "Unmute" })
-    "${s.look.tr("Hide Bleedzer\nShow Bleedzer\nPause\nPlay\nNext\nPrevious\nQuit")}\n$love\n${s.look.tr("Volume up")}\n${s.look.tr("Volume down")}\n$mute"
+    "${s.look.tr("Hide Bleedzer\nShow Bleedzer\nPause\nPlay\nNext\nPrevious\nQuit")}\n$love\n$mute"
 }
 
 /// Whether `p` came back empty: its key stays, so that it is not asked for on every frame, until the page changes.
@@ -65,8 +74,18 @@ fn State.miss(mut s: State, p: Painted) -> bool {
     true
 }
 
+/// The first of `kept` that is not on screen: one that is would blink.
+fn oldest_unseen(kept: [str], seen: [str]) -> u64 {
+    for i in 0..kept.len() { if !seen.any({ k => k == kept[i] }) { return i } }
+    0
+}
+
 priv fn saved(set: Settings) -> bool needs { std.sys.Env, std.sys.Fs } {
     try { set.save()?; true } catch { std.sys.IoError => false }
+}
+
+priv fn pages_saved(p: SavedPages) -> bool needs { std.sys.Env, std.sys.Fs } {
+    try { save_pages(p)?; true } catch { std.sys.IoError => false }
 }
 
 /// Shows the window until it is closed. `0` closed, `2` it could not be opened.
@@ -78,7 +97,6 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
     }
     let painted: Vec<Painted> = []
     let kept: Vec<str> = []
-    let oldest: u64 = 0
     // 0 until the scale is first set: the remembered size already counts with it.
     let zoom: f32 = 0.0
     let tray: Option<desk.Tray> = try desk.Tray.open()
@@ -106,6 +124,7 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
             if leave >= 0 { sh.fd(leave, .Nothing) }
             if tray_fd >= 0 { sh.fd(tray_fd, .Nothing) }
             if !s.toast.is_empty() { sh.every("tick", std.time.millis(1000), .Tick) }
+            if s.waits() { sh.every("beat", std.time.millis(700), .Beat) }
         },
         |_, s, mut v| {
             // Set here and not after the turn: the loop may sleep before that, with the old pointer on screen.
@@ -126,6 +145,7 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
                 if o == .Quit { r.request_quit(); continue }
                 on(mut s, .Tray(o), mut ui.Cmds.new())
             }
+            if std.mem.replace(mut s.volume_told, false) { t.volume(s.playing.volume) }
             s.tray = t.there()
             if s.hidden && !s.tray { s.hidden = false; changed = true }
             t.show(desk.TrayState { title: if s.playing.track is .Some(x) { "${x.title} — ${x.by()}" } else { "" }, playing: s.playing.on, shown: !s.hidden, words: s.tray_words() })
@@ -172,13 +192,11 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
             if p.size == HERO { s.tints.insert(p.url.clone(), tint_of(p.rgba)) }
             let key = cover_key(p.url, p.size)
             let _ = r.with_window(ui.app.MAIN) { mut win =>
-                if kept.len() < PICTURES {
-                    kept.push(key.clone())
-                } else {
-                    let old = std.mem.replace(mut kept[oldest], key.clone())
+                if kept.len() >= PICTURES {
+                    let old = kept.remove(oldest_unseen(kept, s.on_screen())) ?? ""
                     if s.images.remove(old) is .Some(id) { win.release_image(id) }
-                    oldest = (oldest + 1) % PICTURES
                 }
+                kept.push(key.clone())
                 let id = win.upload_image(p.rgba.view_of(), p.w, p.h)
                 s.images.insert(key.clone(), id)
             }
@@ -191,5 +209,6 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
     }
     // The window is already gone: there is nowhere left to say it.
     let _ = saved(s.settings())
+    if s.saved_pages() is .Some(p) { let _ = pages_saved(p) }
     0
 }

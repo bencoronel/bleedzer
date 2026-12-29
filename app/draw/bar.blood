@@ -46,7 +46,7 @@ pub fn player_bar(s: State, mut v: ui.View<Msg>) {
             v.row("keys", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 icon_button(mut v, s.look, "shuffle", s.look.tr(if p.shuffle { "Turn off shuffle" } else { "Shuffle" }), .Shuffle, if p.shuffle { s.look.ember } else { s.look.ink }, .Shuffle)
                 icon_button(mut v, s.look, "prev", s.look.tr("Previous"), .Previous, s.look.ink, .Previous)
-                play_button(mut v, s.look, "play", 32.0, p.on, .Toggle)
+                play_button(mut v, s.look, "play", 32.0, p.on, .Toggle, if s.wait_to_play() { .Some(s.beat) } else { .None })
                 icon_button(mut v, s.look, "next", s.look.tr("Next"), .Next, s.look.ink, .Next)
                 let rep: Icon = if p.repeat == .One { .RepeatOne } else { .Repeat }
                 let rep_label = s.look.tr(match p.repeat { .Off => "Repeat", .All => "Repeat only this one", .One => "Don't repeat" })
@@ -65,19 +65,19 @@ pub fn player_bar(s: State, mut v: ui.View<Msg>) {
             icon_button(mut v, s.look, "lyrics", s.look.tr("Lyrics"), .Mic, if s.panel == .Words { s.look.ember } else { s.look.ink }, .Show(.Words))
             icon_button(mut v, s.look, "queue", s.look.tr("Queue"), .Stack, if s.panel == .Queue { s.look.ember } else { s.look.ink }, .Show(.Queue))
             // Its slider shows at once, and the wheel is its own: no hint.
-            icon_box(mut v, s.look, "volume", s.look.tr("Volume"), if p.volume > 0.0 { .Volume } else { .Muted }, 32.0, 18.0, if s.over is .Volume { s.look.ember } else { s.look.ink }, .Over(.Volume))
+            v.row("volume", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(hit_style(s.look, .None, 16.0)) }) { mut v =>
+                v.on_click(.Mute)
+                v.describe_click_label(s.look.tr(if p.volume > 0.0 { "Mute" } else { "Unmute" }))
+                volume_icon(mut v, 20.0, s.look.ink, p.volume)
+            }
             volume_wheel(mut v)
             icon_button(mut v, s.look, "audio", s.look.tr("Audio settings"), .Sliders, if s.over is .Audio { s.look.ember } else { s.look.ink }, .Over(.Audio))
         }
     }
 }
 
-/// The volume shows while the pointer is on its button, or once pressed.
 priv fn volume_id() -> ui.Id { ui.key("root").child("all").child("bar").child("tools").child("volume") }
-
-pub fn volume_open(s: State, mut v: ui.View<Msg>) -> bool {
-    s.over is .Volume || v.hover_within(volume_id()) || v.hover_within(ui.key("root").child("volume").child("line").child("box"))
-}
+pub fn volume_box_id() -> ui.Id { ui.key("root").child("volume").child("line").child("box") }
 
 /// For what was just closed.
 priv fn volume_wheel(mut v: ui.View<Msg>) {
@@ -86,19 +86,43 @@ priv fn volume_wheel(mut v: ui.View<Msg>) {
     }
 }
 
+const VOLUME_W: f32 = 160.0
+const KNOB: f32 = 7.0
+
+/// It shows while the pointer is on its button or on itself, and while its knob is held.
 /// It stands on the button, without a gap for the pointer to fall through.
 pub fn volume_box(s: State, mut v: ui.View<Msg>) {
+    let wanted = s.volume_held || v.hover_within(volume_id()) || v.hover_within(volume_box_id())
+    let open = v.spring("volume_open", if wanted { 1.0 } else { 0.0 }, motion.SNAP)
+    if open <= 0.01 { return }
     v.col("volume", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 55.0 } }) { mut v =>
         v.row("line", ui.Box { justify: .End, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-            v.col("box", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 66.0 } }) { mut v =>
-                let st = v.style(ui.Style { bg: .Some(s.look.raised), radius: 12.0, border_w: 1.0, border: .Some(s.look.line) })
-                v.row("in", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0, style: st, pad: ui.Insets { left: 4.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
-                    let on = s.playing.volume > 0.0
-                    icon_box(mut v, s.look, "mute", s.look.tr(if on { "Mute" } else { "Unmute" }), if on { .Volume } else { .Muted }, 28.0, 16.0, s.look.ink, .Mute)
-                    slider(mut v, s.look, "volume", s.look.tr("Volume"), .Fill, 188.0, s.playing.volume) { r => .VolumeTo(r) }
+            v.col("box", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 74.0 }, pad: ui.Insets { left: 0.0, top: std.num.max(1.0 - open, 0.0) * 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(s.look.raised), radius: 20.0, border_w: 1.0, border: .Some(s.look.line), opacity: std.num.min(open, 1.0), group_opacity: true })
+                v.row("in", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                    volume_slider(s, mut v)
+                    let words = v.style(ui.Style { color: .Some(s.look.ink), font: ui.Font.sized(12.0, SEMI), text_align: .Some(.Right) })
+                    v.text_box("n", "${(s.playing.volume * 100.0 + 0.5).to_u64()} %", .Fill, .Fixed { pt: 17.0 }, words)
                 }
             }
             volume_wheel(mut v)
+        }
+    }
+}
+
+priv fn volume_slider(s: State, mut v: ui.View<Msg>) {
+    v.col("volume", ui.Box { w: .Fixed { pt: VOLUME_W }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.on_drag { e => .Some(.VolumeDrag { to: (e.ratio_x() * VOLUME_W - KNOB) / (VOLUME_W - KNOB * 2.0), held: e.kind == .Start || e.kind == .Move }) }
+        v.describe_range(s.playing.volume, 0.0, 1.0, true, true)
+        v.describe(0, s.look.tr("Volume"))
+        let at = std.num.clamp(v.spring("at", s.playing.volume, motion.LEAD), 0.0, 1.0)
+        let grown = v.spring("grown", if s.volume_held { 1.0 } else { 0.0 }, motion.SNAP)
+        let look = s.look
+        v.canvas_static("c", ui.Size { w: VOLUME_W, h: 24.0 }) { mut c =>
+            let x = KNOB + at * (VOLUME_W - KNOB * 2.0)
+            capsule(mut c, Pen { k: 1.0, color: look.line }, 4.0, KNOB, 12.0, VOLUME_W - KNOB, 12.0)
+            if at > 0.0 { capsule(mut c, Pen { k: 1.0, color: look.accent }, 4.0, KNOB, 12.0, x, 12.0) }
+            disc(mut c, Pen { k: 1.0, color: look.ink }, x, 12.0, 5.5 + grown * 1.5)
         }
     }
 }

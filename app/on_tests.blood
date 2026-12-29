@@ -17,6 +17,7 @@ priv fn sent(mut s: State) -> Vec<str> {
     let batch = std.mem.replace(mut s.out, [])
     for o in move batch {
         names.push(match move o {
+            .ForgetPages => "forget pages"
             .Ask(a) => match move a {
                 .SignIn(_) => "sign-in"
                 .BeginSignIn => "begin"
@@ -849,10 +850,17 @@ test "Back finds a list as it was left, however far down" {
     assert s.scroll == 0.0
     send(mut s, .Back)
     let _ = sent(mut s)
+    // All that had come is there at once, and stays when the first stretch is read again.
+    assert s.scroll == far && s.max_scroll() >= far
+    s.hear(.Here(pretend_page(.Loved)))
+    assert s.scroll == far && s.max_scroll() >= far && sent(mut s) == ["open 4000"]
+    // Forgotten in between, it is asked for as far as it was seen.
+    send(mut s, .Nav(.Album("1")))
+    s.recent = []
+    send(mut s, .Back)
+    let _ = sent(mut s)
     s.hear(.Here(pretend_page(.Loved)))
     assert s.scroll == far && s.max_scroll() < far && sent(mut s) == ["open 2000"]
-    s.hear(.More { place: .Loved, from: 2000, tracks: pretend_page(.Loved).tracks })
-    assert s.scroll == far && s.max_scroll() >= far
 }
 
 test "Back keeps the filter and the tab, and a new page starts without them" {
@@ -961,15 +969,15 @@ test "a row of the queue lands where it is dropped, and nowhere when it is let b
     send(mut s, .Show(.Queue))
     s.queue_scroll = 0.0
     let _ = sent(mut s)
-    send(mut s, .Drag { row: 1, y: QUEUE_TOP + TRACK_H * 4.5 })
-    assert s.drag == .Some(Drag { row: 1, to: 4 })
+    send(mut s, .Drag { row: 1, x: 0.0, y: QUEUE_TOP + TRACK_H * 4.5 })
+    assert s.drop_at(s.drag ?? Drag { row: 0, x: 0.0, y: 0.0 }) == 4
     send(mut s, .Drop)
     let moved = false
     for o in s.out { if o is .Deck(.Move { row, to }) { moved = row == 1 && to == 4 } }
     assert moved && s.drag.is_none()
     let _ = sent(mut s)
-    send(mut s, .Drag { row: 1, y: 100000.0 })
-    assert s.drag == .Some(Drag { row: 1, to: 9 })
+    send(mut s, .Drag { row: 1, x: 0.0, y: 100000.0 })
+    assert s.drop_at(s.drag ?? Drag { row: 0, x: 0.0, y: 0.0 }) == 9
     send(mut s, .DragOff)
     send(mut s, .Drop)
     assert sent(mut s) == []
@@ -982,4 +990,94 @@ test "mute comes back to the volume it had" {
     assert s.playing.volume == 0.0
     send(mut s, .Tray(.Mute))
     assert s.playing.volume > 0.29 && s.playing.volume < 0.31
+}
+
+test "a page seen before is shown at once, and read again behind" {
+    let s = signed()
+    send(mut s, .Nav(.Loved))
+    s.hear(.Here(pretend_page(.Loved)))
+    send(mut s, .Nav(.Album("1")))
+    assert s.page.is_none() && s.loading
+    let _ = sent(mut s)
+    send(mut s, .Back)
+    assert s.page.is_some() && !s.loading && sent(mut s) == ["look"]
+    // Another language, and another person, see nothing of it.
+    send(mut s, .Speak(.Es))
+    assert s.recent.is_empty()
+}
+
+priv fn State.tracks_shown(s: State) -> u64 { if s.page is .Some(p) { p.tracks.len() } else { 0 } }
+
+test "a list read again does not lose what had come of it" {
+    let s = signed()
+    send(mut s, .Nav(.Loved))
+    s.hear(.Here(model.Page { place: .Loved, tracks: plain_songs(0, 200), total: 300 }))
+    s.hear(.Here(model.Page { place: .Loved, tracks: plain_songs(0, 100), total: 300 }))
+    assert s.tracks_shown() == 200
+    // Another list: what had come is not of it.
+    s.hear(.Here(model.Page { place: .Loved, tracks: plain_songs(1, 100), total: 300 }))
+    assert s.tracks_shown() == 100
+}
+
+test "the picture let go is the oldest that is not on screen" {
+    assert oldest_unseen(["a", "b", "c"], ["a", "c"]) == 1
+    assert oldest_unseen(["a"], ["a"]) == 0
+}
+
+test "a list read before its last move does not undo it" {
+    let s = signed()
+    send(mut s, .Nav(.Playlist("0")))
+    let page = model.Page { place: .Playlist("0"), tracks: plain_songs(0, 4), total: 4, mine: true }
+    s.hear(.Here(page.clone()))
+    send(mut s, .MoveRow { row: 3, to: 0 })
+    let moved = s.page.clone()
+    assert moved != .Some(page.clone()) && s.unsettled == 1
+    s.hear(.Here(page.clone()))
+    assert s.page == moved
+    s.hear(.Moved)
+    s.hear(.Here(page.clone()))
+    assert s.page == .Some(page)
+}
+
+priv fn records(s: State) -> u64 { if s.page is .Some(p) { p.shelves[0].albums.len() } else { 0 } }
+
+test "an artist's page shows at once and its records come after, for that page only" {
+    let s = signed()
+    send(mut s, .Nav(.Artist("2")))
+    let _ = sent(mut s)
+    s.hear(.Here(pretend_page(.Artist("2"))))
+    let asks: u64 = 0
+    for o in s.out { if o is .Ask(.Records(id)) { if id == "2" { asks += 1 } } }
+    assert asks == 1 && records(s) == 6 && !s.loading
+    s.hear(.Records { artist: "3", albums: [made_record(9)] })
+    assert records(s) == 6
+    s.hear(.Records { artist: "2", albums: [made_record(2 + i) for i in 0..20] })
+    assert records(s) == 20
+    // Read again, it does not shrink while they come once more.
+    s.hear(.Here(pretend_page(.Artist("2"))))
+    assert records(s) == 20
+}
+
+test "a move Deezer refuses before another brings the list again" {
+    let s = signed()
+    send(mut s, .Nav(.Playlist("0")))
+    let page = model.Page { place: .Playlist("0"), tracks: plain_songs(0, 9), total: 9, mine: true }
+    s.hear(.Here(page.clone()))
+    send(mut s, .MoveRow { row: 0, to: 3 })
+    send(mut s, .MoveRow { row: 8, to: 6 })
+    s.hear(.Moved)
+    s.hear(.Here(page.clone()))
+    let _ = sent(mut s)
+    s.hear(.Moved)
+    assert s.out.any({ o => o is .Ask(.Look(_)) })
+    s.hear(.Here(page.clone()))
+    assert s.page == .Some(page)
+}
+
+test "a session that cannot open lets go of the volume" {
+    let s = signed()
+    s.waking = true
+    send(mut s, .VolumeDrag { to: 0.5, held: true })
+    s.hear(.Offline("x"))
+    assert !s.volume_held
 }

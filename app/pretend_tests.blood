@@ -210,11 +210,16 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
                     s.hear(.More { place, from, tracks: made_songs(from, n) })
                 }
             }
+            .Records(id) => {
+                let n = std.num.parse_u64(id) catch { std.Malformed => 0, std.Overflow => 0 }
+                s.hear(.Records { artist: id.clone(), albums: [made_record(n + i) for i in 0..20] })
+            }
             .Words(track) => s.hear(.Words { track, words: pretend_words() })
             .Love { track: _, on } => s.hear(.Done(if on { "Added to favorites" } else { "Removed from favorites" }))
             .Save { on, .. } => s.hear(.Done(if on { "Saved to your library" } else { "Removed from your library" }))
             .NewPlaylist { .. } => s.hear(.Done("Playlist created"))
             .AddTo { .. } => s.hear(.Done("Added to playlist"))
+            .MoveSong { .. } => s.hear(.Moved)
             .RemoveFrom { .. } => s.hear(.Done("Removed from the list"))
             .EditPlaylist { .. } => s.hear(.Done("Playlist updated"))
             .DeletePlaylist(id) => { s.hear(.Done("Playlist deleted")); s.hear(.Deleted(id.clone())) }
@@ -226,6 +231,7 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
             .Suggest(of) => s.hear(.Suggested { of: of.clone(), words: [of.clone(), "$of live", "$of acoustic", "$of remix"] })
             .Link(_) => s.hear(.Go(.Album("1")))
         }
+        .ForgetPages => {}
         .Deck(d) => match move d {
             .Play { tracks, at, .. } => {
                 s.queue = tracks
@@ -240,7 +246,7 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
                 if s.queue.is_empty() { s.queue.push(t) } else { s.queue.insert(s.queue_at + 1, t.clone()) catch { std.NotFound => s.queue.push(t) } }
             }
             .Drop { row } => if row < s.queue.len() { let _ = s.queue.remove(row) ?? made_song(0) }
-            .Restore { .. } | .Refilled { .. } | .SignedIn(_) | .SignedOut | .Expired | .Resume | .Pause | .Seek { .. } | .Volume(_) | .Shuffle(_) | .Repeat(_) | .Quality(_) | .Curve(_) | .Notifications(_) | .Even(_) | .Quit => {}
+            .Restore { .. } | .Refilled { .. } | .SignedIn(_) | .SignedOut | .Expired | .Resume | .Pause | .Seek { .. } | .Volume(_) | .Shuffle(_) | .Repeat(_) | .Quality(_) | .Curve(_) | .Notifications(_) | .Even(_) | .Raise | .Quit => {}
             .AddAll { tracks, next } => {
                 let row = if next && !s.queue.is_empty() { s.queue_at + 1 } else { s.queue.len() }
                 let all = s.queue.slice(0, row)
@@ -248,12 +254,8 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
                 for i in row..s.queue.len() { all.push(s.queue[i].clone()) }
                 s.told(.Queue { tracks: all, at: s.queue_at })
             }
-            .Move { row, to } => {
-                let q = Queue.new(1)
-                q.restore(s.queue, s.queue_at)
-                q.move_row(row, to)
-                s.told(.Queue { tracks: q.tracks(), at: q.row() })
-            }
+            // The window moved it already.
+            .Move { .. } => s.told(.Queue { tracks: s.queue.clone(), at: s.queue_at })
             .Clear => if s.queue_at < s.queue.len() { s.told(.Queue { tracks: [s.queue[s.queue_at].clone()], at: 0 }) }
         }
     }

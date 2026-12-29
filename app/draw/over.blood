@@ -3,7 +3,7 @@ namespace bleedzer
 
 pub fn floating(s: State, mut v: ui.View<Msg>) {
     match s.over {
-        .Nothing | .Volume => {}
+        .Nothing => {}
         .Song { track, x, y } => at_point(s, mut v, x, y, 320.0, song_rows(s, track)) { mut v => song_menu(s, mut v, track) }
         .AddTo { what, x, y } => at_point(s, mut v, x, y, 320.0, std.num.min(s.own_lists().len(), 8) + 1) { mut v => add_menu(s, mut v, what) }
         .Profile => layer(mut v, s.look, false, .End, .Start, ui.Insets { left: 0.0, top: 68.0, right: 16.0, bottom: 0.0 }) { mut v => sheet(mut v, s.look, 320.0, 24.0) { mut v => profile(s, mut v) } }
@@ -12,11 +12,9 @@ pub fn floating(s: State, mut v: ui.View<Msg>) {
         .PageMenu { x, y } => at_point(s, mut v, x, y, 320.0, page_rows(s)) { mut v => page_menu(s, mut v, x, y) }
         .DeleteList { id, name } => layer(mut v, s.look, true, .Center, .Center, ui.Insets.all(24.0)) { mut v => sheet(mut v, s.look, 440.0, 24.0) { mut v => delete_list(mut v, s.look, id, name) } }
         .PinMenu { place, x, y } => {
-            if y == 0.0 { at_point(s, mut v, x, y, 320.0, 1) { mut v => pin_menu(s, mut v, place) }; return }
-            // Beside its button, over the page.
-            let top = std.num.clamp(y - 45.0, 8.0, std.num.max(s.height - 70.0, 8.0))
-            layer(mut v, s.look, false, .Start, .Start, ui.Insets { left: x + 28.0, top, right: 0.0, bottom: 0.0 }) { mut v => sheet(mut v, s.look, 320.0, 16.0) { mut v => pin_menu(s, mut v, place) } }
+            beside_row(s, mut v, x, y) { mut v => pin_menu(s, mut v, place) }
         }
+        .ListMenu { id, name, mine, x, y } => beside_row(s, mut v, x, y) { mut v => list_menu(s, mut v, id, name, mine) }
         .Bell => layer(mut v, s.look, false, .End, .Start, ui.Insets { left: 0.0, top: 68.0, right: 16.0, bottom: 0.0 }) { mut v => sheet(mut v, s.look, 320.0, 24.0) { mut v => bell(s, mut v) } }
         .Theme => layer(mut v, s.look, true, .Center, .Center, ui.Insets.all(24.0)) { mut v => sheet(mut v, s.look, 440.0, 24.0) { mut v => theme(s, mut v) } }
         .Pick { country } => layer(mut v, s.look, true, .Center, .Center, ui.Insets.all(24.0)) { mut v => sheet(mut v, s.look, 440.0, 24.0) { mut v => pick(s, mut v, country) } }
@@ -32,7 +30,7 @@ pub fn floating(s: State, mut v: ui.View<Msg>) {
 
 /// Covers the window, dimmed or not, and closes at a press.
 priv fn layer(mut v: ui.View<Msg>, look: Look, dim: bool, across: ui.Align, down: ui.Justify, pad: ui.Insets, body: (mut ui.View<Msg>) -> ()) {
-    let st = v.style(ui.Style { overlay: true, bg: .Some(if dim { shade() } else { ui.Color.clear() }) })
+    let st = v.style(ui.Style { overlay: true, bg: .Some(if dim { shade() } else { ui.Color.clear() }), fade_enter: true, enter_dy: if dim { 0.0 } else { -6.0 } })
     v.col("over", ui.Box { h: .Fill, align: across, justify: down, style: st, pad }) { mut v =>
         v.on_click(.Over(.Nothing))
         v.describe_click_label(look.tr("Close"))
@@ -58,6 +56,13 @@ priv fn at_point(s: State, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, lines: u
     let left = if x == 0.0 { (s.width - w) / 2.0 } else { std.num.max(std.num.min(x - w / 2.0, s.width - w - 12.0), 12.0) }
     let top = if y == 0.0 { (s.height - h) / 2.0 } else if y + h > s.height - 12.0 { std.num.max(y - 36.0 - h, 12.0) } else { y + 4.0 }
     layer(mut v, s.look, false, .Start, .Start, ui.Insets { left, top, right: 0.0, bottom: 0.0 }) { mut v => sheet(mut v, s.look, w, 16.0) { mut v => body(mut v) } }
+}
+
+/// The one line of a row of the sidebar: beside its button, over the page.
+priv fn beside_row(s: State, mut v: ui.View<Msg>, x: f32, y: f32, body: (mut ui.View<Msg>) -> ()) {
+    if y == 0.0 { at_point(s, mut v, x, y, 320.0, 1, body); return }
+    let top = std.num.clamp(y - 45.0, 8.0, std.num.max(s.height - 70.0, 8.0))
+    layer(mut v, s.look, false, .Start, .Start, ui.Insets { left: x + 28.0, top, right: 0.0, bottom: 0.0 }) { mut v => sheet(mut v, s.look, 320.0, 16.0) { mut v => body(mut v) } }
 }
 
 priv fn line_of(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, move msg: Msg) {
@@ -296,6 +301,15 @@ priv fn pin_menu(s: State, mut v: ui.View<Msg>, place: model.Place) {
     line_of(mut v, s.look, "unpin", s.look.tr("Unpin from sidebar"), .Unpin, .Unpin(place.clone()))
 }
 
+/// One's own is deleted, anyone else's only leaves the library.
+priv fn list_menu(s: State, mut v: ui.View<Msg>, id: str, name: str, mine: bool) {
+    if mine {
+        line_of(mut v, s.look, "delete", s.look.tr("Delete playlist"), .Trash, .Over(.DeleteList { id: id.clone(), name: name.clone() }))
+    } else {
+        line_of(mut v, s.look, "drop", s.look.tr("Remove from your library"), .Close, .Save { place: .Playlist(id.clone()), on: false })
+    }
+}
+
 /// How many lines `page_menu` has.
 priv fn page_rows(s: State) -> u64 {
     let .Some(p) = s.page else { return 0 }
@@ -315,7 +329,7 @@ priv fn page_menu(s: State, mut v: ui.View<Msg>, x: f32, y: f32) {
     if !p.mine { return }
     let .Playlist(id) = p.place else { return }
     line_of(mut v, s.look, "edit", s.look.tr("Edit playlist"), .Sliders, .EditList)
-    line_of(mut v, s.look, "delete", s.look.tr("Delete playlist"), .Close, .Over(.DeleteList { id: id.clone(), name: p.title.clone() }))
+    line_of(mut v, s.look, "delete", s.look.tr("Delete playlist"), .Trash, .Over(.DeleteList { id: id.clone(), name: p.title.clone() }))
 }
 
 priv fn delete_list(mut v: ui.View<Msg>, look: Look, id: str, name: str) {

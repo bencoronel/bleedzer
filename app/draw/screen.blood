@@ -27,7 +27,8 @@ pub fn draw_all(s: State, mut v: ui.View<Msg>) -> ui.PointerCursor {
         if s.screen == .SignIn { return }
         floating(s, mut v)
         quick_tip(s, mut v)
-        if volume_open(s, mut v) { volume_box(s, mut v) }
+        held_song(s, mut v)
+        volume_box(s, mut v)
         toast(s, mut v)
         tip(s, mut v)
     }
@@ -178,9 +179,12 @@ priv fn section(s: State, mut v: ui.View<Msg>, key: str, k: u64) {
 }
 
 /// A 48-point picture, a name and what is under it.
-priv fn side_row(s: State, mut v: ui.View<Msg>, key: str, name: str, under: str, move place: model.Place, art: (mut ui.View<Msg>) -> ()) {
+priv fn side_row(s: State, mut v: ui.View<Msg>, key: str, name: str, under: str, move place: model.Place, art: (mut ui.View<Msg>) -> (), list: Option<model.Playlist> = .None) {
     let here = s.place == place
-    let st = v.style(hit_style(s.look, if here { .Some(s.look.raised) } else { .None }, 12.0))
+    let menu: Option<Over> = if list is .Some(p) { .Some(.ListMenu { id: p.id.clone(), name: p.title.clone(), mine: p.mine, x: 0.0, y: 0.0 }) } else { .None }
+    let asked = if s.over is .ListMenu { id, .. } { if list is .Some(p) { p.id == id } else { false } } else { false }
+    let over = asked || v.hover_within(v.scope_id().child(key))
+    let st = v.style(hit_style(s.look, if here || asked { .Some(s.look.raised) } else { .None }, 12.0))
     v.row(key, ui.Box { h: .Fixed { pt: SIDE_ROW_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, gap: 8.0, style: st, pad: ui.Insets.xy(if s.folded { 0.0 } else { 6.0 }, 0.0) }) { mut v =>
         v.on_click(.Nav(place))
         v.describe_click_label(name)
@@ -190,6 +194,7 @@ priv fn side_row(s: State, mut v: ui.View<Msg>, key: str, name: str, under: str,
             one_in(mut v, "t", name, if here { s.look.ember } else { s.look.ink }, 15.0, SEMI)
             if !under.is_empty() { one(mut v, "u", under, s.look.muted, 13.0) }
         }
+        if over && menu is .Some(m) { icon_at(mut v, s.look, "dots", s.look.tr("More options"), .Dots, m.clone()) }
     }
     if s.folded { hint(mut v, key, name) }
 }
@@ -243,7 +248,7 @@ priv fn toast(s: State, mut v: ui.View<Msg>) {
     v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, style: st, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: BAR_H + 16.0 } }) { mut v =>
         v.describe_live_polite()
         if s.toast.is_empty() { return }
-        let box = v.style(ui.Style { bg: .Some(s.look.ink), radius: 12.0 })
+        let box = v.style(ui.Style { bg: .Some(s.look.ink), radius: 12.0, fade_enter: true, fade_exit: true, enter_dy: 12.0 })
         v.row("in", ui.Box { w: .Hug, max_w: 560.0, style: box, pad: ui.Insets.xy(16.0, 11.0) }) { mut v => v.text("t", s.toast, text_style(mut v, s.look.bg, 14.0, SEMI)) }
     }
 }
@@ -256,7 +261,7 @@ priv fn tip(s: State, mut v: ui.View<Msg>) {
     let beside = s.folded && t.x + t.w <= FOLDED_W
     let left = if beside { t.x + t.w + 6.0 } else { std.num.max(std.num.min(t.x + (t.w - w) / 2.0, s.width - w - 8.0), 8.0) }
     let top = if beside { t.y + (t.h - TIP_H) / 2.0 } else if t.y + t.h + TIP_H + 12.0 > s.height { t.y - TIP_H - 6.0 } else { t.y + t.h + 6.0 }
-    let st = v.style(ui.Style { overlay: true, blocks_input: false })
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, fade_enter: true })
     v.col("hint", ui.Box { h: .Fill, style: st, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
         let box = v.style(ui.Style { bg: .Some(s.look.ink), radius: 8.0 })
         v.row("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TIP_H }, align: .Center, justify: .Center, style: box }) { mut v => v.text("t", t.label, text_style(mut v, s.look.bg, 12.0, SEMI)) }
@@ -308,8 +313,10 @@ pub fn flow_art(mut v: ui.View<Msg>, key: str, side: f32) {
 priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let bar = v.spring("bar", if s.side_moving { 1.0 } else { 0.0 }, motion.SETTLE)
     let st = v.style(ui.Style { bg: .Some(s.look.surface), clip_children: true })
-    v.col("side", ui.Box { w: .Fixed { pt: s.side_w() }, h: .Fill, style: st, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: SIDE_GAP }) { mut v =>
-        v.col("top", ui.Box { gap: SIDE_GAP, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+    // Its rows have their final width from the start, and show as it opens.
+    let wide = s.side_w() - 8.0
+    v.col("side", ui.Box { w: .Fixed { pt: v.spring("side_w", s.side_w(), motion.SETTLE) }, h: .Fill, style: st, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: SIDE_GAP }) { mut v =>
+        v.col("top", ui.Box { min_w: wide, gap: SIDE_GAP, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
             v.row("logo", ui.Box { h: .Fixed { pt: LOGO_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 if !s.folded { one_in(mut v, "t", "BLEEDZER", s.look.ink, 22.0, BLACK) }
                 icon_button(mut v, s.look, "fold", s.look.tr(if s.folded { "Show sidebar" } else { "Hide sidebar" }), .Fold, s.look.muted, .Fold)
@@ -319,10 +326,10 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
         }
         if s.account.is_none() { return }
         let (view, most) = s.side_view()
-        let y = std.num.min(s.side_scroll, most)
+        let y = v.spring("y", std.num.min(s.side_scroll, most), motion.LEAD)
         let head = if s.folded { SIDE_SPLIT } else { SIDE_HEAD_H }
         let (pin, pin_y) = side_pin(s.side_parts(head), head, y)
-        v.stack("all", ui.Box { h: .Fill }) { mut v =>
+        v.stack("all", ui.Box { h: .Fill, min_w: wide }) { mut v =>
             let clip = v.style(ui.Style { clip_children: true })
             let part = ui.Box { gap: SIDE_GAP, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: SIDE_GAP } }
             // Its three sections, and over them the heading of the one at the top: that is no row of its own.
@@ -350,7 +357,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
                     for i in 0..std.num.min(s.mine.len(), SIDE_LISTS) {
                         let p = s.mine[i].clone()
                         let under = if p.owner.is_empty() { "" } else { s.look.fill("by {}", [p.owner.clone()]) }
-                        side_row(s, mut v, "p$i", p.title, under, .Playlist(p.id.clone())) { mut v => cover(s, mut v, "c", p.cover, THUMB, 48.0, 8.0) }
+                        side_row(s, mut v, "p$i", p.title, under, .Playlist(p.id.clone()), { mut v => cover(s, mut v, "c", p.cover, THUMB, 48.0, 8.0) }, .Some(p.clone()))
                     }
                 }
                 section(s, mut v, "pin", pin)
