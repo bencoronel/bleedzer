@@ -7,6 +7,7 @@
 #include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
@@ -59,6 +60,17 @@ void bd_lean(void) {
     no_egl = !getenv(EGL_DRIVERS) && setenv(EGL_DRIVERS, "/nonexistent", 0) == 0;
 }
 
+static char *wayland; // "WAYLAND_DISPLAY=...", once hidden from the window
+
+// To call first too. On Wayland, GNOME leaves the title bar to each program and Blood draws none: the window would
+// have no buttons, nor a place to drag it from. GNOME does frame X11 windows, so there the window is one.
+void bd_framed(void) {
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP"), *x = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY");
+    if (!desktop || !strstr(desktop, "GNOME") || !x || !*x || !w || !*w) return;
+    if (asprintf(&wayland, "WAYLAND_DISPLAY=%s", w) < 0) { wayland = NULL; return; }
+    unsetenv("WAYLAND_DISPLAY");
+}
+
 static bool text(char *out, size_t cap, const uint8_t *s, size_t n) {
     if (n >= cap || (n && memchr(s, 0, n))) return false;
     if (n) memcpy(out, s, n);
@@ -76,12 +88,13 @@ int32_t bd_spawn(const uint8_t *program, size_t program_n, const uint8_t *arg, s
     for (int fd = 0; fd < 3; fd++) posix_spawn_file_actions_addopen(&files, fd, "/dev/null", O_RDWR, 0);
     posix_spawnattr_init(&attr);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-    // The browser does want OpenGL.
+    // The browser does want OpenGL, and Wayland.
     size_t n = 0, kept = 0;
     while (environ[n]) n++;
-    char *env[n + 1];
+    char *env[n + 2];
     for (size_t i = 0; i < n; i++)
         if (!no_egl || strncmp(environ[i], EGL_DRIVERS "=", sizeof EGL_DRIVERS)) env[kept++] = environ[i];
+    if (wayland) env[kept++] = wayland;
     env[kept] = NULL;
     pid_t child = fork();
     if (child == 0) {

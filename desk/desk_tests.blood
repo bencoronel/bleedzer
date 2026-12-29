@@ -44,6 +44,43 @@ test "only https is opened" {
     }
 }
 
+/// Whether the file is there within two seconds.
+fn appears(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..200 {
+        if std.sys.Fs.exists(path) ?? false { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+extern service Libc {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
+}
+
+test "on GNOME the window goes to X11, and the browser stays on Wayland" {
+    provide { std.sys.Host, System, Libc } {
+        let dir = scratch()?
+        defer wipe(dir)
+        let _ = Libc.setenv(c"DISPLAY", c":7", 1)
+        let _ = Libc.setenv(c"WAYLAND_DISPLAY", c"wayland-7", 1)
+        let _ = Libc.setenv(c"XDG_CURRENT_DESKTOP", c"KDE", 1)
+        System.framed()
+        assert std.sys.Env.var("WAYLAND_DISPLAY") == .Some("wayland-7")
+        let _ = Libc.setenv(c"XDG_CURRENT_DESKTOP", c"ubuntu:GNOME", 1)
+        let _ = Libc.setenv(c"DISPLAY", c"", 1)
+        System.framed()
+        assert std.sys.Env.var("WAYLAND_DISPLAY") == .Some("wayland-7")
+        let _ = Libc.setenv(c"DISPLAY", c":7", 1)
+        System.framed()
+        assert std.sys.Env.var("WAYLAND_DISPLAY").is_none()
+        // Stands in for the browser, and notes its display.
+        std.sys.write_text("$dir/show", "printf %s \"$$WAYLAND_DISPLAY\" > '$dir/seen.new'; mv '$dir/seen.new' '$dir/seen'\n")?
+        assert System.spawn(std.bytes.of_str("sh"), std.bytes.of_str("$dir/show")) == 0
+        assert appears("$dir/seen")
+        assert std.sys.Fs.read_text("$dir/seen")? == "wayland-7"
+    }
+}
+
 fn handed(path: str, arg: str) -> bool needs { System } fails { Failed } {
     match single_at(path, arg)? {
         .Some(other) => {

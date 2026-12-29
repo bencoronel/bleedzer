@@ -16,6 +16,8 @@ pub shareable extern service Bell {
 pub shareable extern service System {
     /// Uses less memory. To call once, before there are other threads and before the window opens.
     pub fn lean() = "bd_lean"
+    /// Gets the window a title bar on GNOME. To call once, like `lean`.
+    pub fn framed() = "bd_framed"
     priv fn spawn(program: [u8], arg: [u8]) -> i32 = "bd_spawn"
     priv fn open(path: [u8], message: [u8], mut lock: i32) -> i32 = "bd_single_open"
     priv fn next(listener: i32, mut out: [u8]) -> i64 = "bd_single_next"
