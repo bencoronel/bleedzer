@@ -220,3 +220,16 @@ test "deezer:// is taken for a login and given back" {
         }
     }
 }
+
+test "a bell that rang before the wait is not missed, and is cleared by it" {
+    provide { std.sys.Host, Bell } {
+        let b = Bell.new()
+        Bell.ring(b)
+        let t: u64 = std.perf.now_ns()
+        Bell.wait(b, -1, 5000)
+        assert std.perf.now_ns() - t < 2_000_000_000
+        t = std.perf.now_ns()
+        Bell.wait(b, -1, 50)
+        assert std.perf.now_ns() - t >= 40_000_000
+    }
+}

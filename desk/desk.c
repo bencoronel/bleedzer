@@ -24,6 +24,13 @@ extern char **environ;
 int bd_wake_new(void) { return eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
 void bd_wake_ring(int fd) { uint64_t one = 1; while (write(fd, &one, 8) < 0 && errno == EINTR) {} }
 void bd_wake_clear(int fd) { uint64_t n; while (read(fd, &n, 8) < 0 && errno == EINTR) {} }
+// Sleeps until fd rings, `also` (-1 for none) is readable or ms pass (-1 for ever), and clears fd.
+void bd_wake_wait(int fd, int also, int ms) {
+    struct pollfd on[] = { { .fd = fd, .events = POLLIN }, { .fd = also, .events = POLLIN } };
+    // Without a bell it has to look by itself.
+    poll(on, 2, fd < 0 ? 20 : ms);
+    if (fd >= 0) bd_wake_clear(fd);
+}
 
 static int leave_fd = -1;
 static void on_leave(int sig) {

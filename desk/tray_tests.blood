@@ -27,12 +27,12 @@ test "the tray icon has a menu, and its orders arrive" {
         defer t.close()
         // Nobody on this bus shows icons.
         assert !t.there() && t.fd() >= 0
-        t.show(TrayState { title: "Song — Ana", playing: true, shown: true, words: "Hide Bleedzer\nShow Bleedzer\nPause\nPlay\nNext\nPrevious\nQuit\n\nVolume up\nVolume down\nMute" })
+        t.show(TrayState { title: "Song — Ana", playing: true, shown: true, words: "Hide Bleedzer\nShow Bleedzer\nPause\nPlay\nNext\nPrevious\nQuit\n\nMute" })
         let got: Vec<TrayOrder> = []
         let at = [address.clone()]
         // The first client of the bus is ":1.0".
         let menu = ask_tray(t, at[0], ["call", ":1.0", "/MenuBar", "com.canonical.dbusmenu", "GetLayout", "iias", "0", "9", "0"], mut got)
-        for want in ["Hide Bleedzer", "Pause", "Next", "Previous", "Quit", "Volume up", "Volume down", "Mute", "separator", "visible"] { assert menu.contains(want) }
+        for want in ["Hide Bleedzer", "Pause", "Next", "Previous", "Quit", "Mute", "separator", "visible"] { assert menu.contains(want) }
         let tip = ask_tray(t, at[0], ["get-property", ":1.0", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "ToolTip"], mut got)
         assert tip.contains("Song — Ana")
         let icon = ask_tray(t, at[0], ["get-property", ":1.0", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "IconPixmap"], mut got)
@@ -40,9 +40,29 @@ test "the tray icon has a menu, and its orders arrive" {
         assert got.is_empty()
         let _ = ask_tray(t, at[0], ["call", ":1.0", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate", "ii", "0", "0"], mut got)
         let _ = ask_tray(t, at[0], ["call", ":1.0", "/MenuBar", "com.canonical.dbusmenu", "Event", "isvu", "5", "clicked", "s", "", "0"], mut got)
-        let _ = ask_tray(t, at[0], ["call", ":1.0", "/MenuBar", "com.canonical.dbusmenu", "Event", "isvu", "12", "clicked", "s", "", "0"], mut got)
-        // Without a song there is nothing to give a heart to.
         let _ = ask_tray(t, at[0], ["call", ":1.0", "/MenuBar", "com.canonical.dbusmenu", "Event", "isvu", "9", "clicked", "s", "", "0"], mut got)
+        // Without a song there is nothing to give a heart to.
+        let _ = ask_tray(t, at[0], ["call", ":1.0", "/MenuBar", "com.canonical.dbusmenu", "Event", "isvu", "8", "clicked", "s", "", "0"], mut got)
         assert got == [TrayOrder.Window, TrayOrder.Quit, TrayOrder.Mute]
+        // The wheel: a notch at once or in small turns, down, and sideways, which is nothing.
+        got = []
+        let _ = ask_tray(t, at[0], ["call", ":1.0", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Scroll", "is", "--", "120", "vertical"], mut got)
+        let _ = ask_tray(t, at[0], ["call", ":1.0", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Scroll", "is", "--", "-60", "Vertical"], mut got)
+        let _ = ask_tray(t, at[0], ["call", ":1.0", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Scroll", "is", "--", "-60", "vertical"], mut got)
+        let _ = ask_tray(t, at[0], ["call", ":1.0", "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Scroll", "is", "--", "240", "horizontal"], mut got)
+        assert got == [TrayOrder.Louder, TrayOrder.Quieter]
+    }
+}
+
+test "the volume is shown by the desktop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Dbus } {
+        let (address, pid) = private_bus()?
+        defer stop(pid)
+        let t = tray_at(address)?
+        defer t.close()
+        let said = overheard(address, { => t.volume(0.55) })
+        for want in ["member=mediaPlayerVolumeChanged", "int32 55", "\"Bleedzer\""] { assert said.contains(want) }
+        // Nobody is there to show it, and that does no harm.
+        assert t.next().is_none()
     }
 }

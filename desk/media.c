@@ -13,7 +13,7 @@
 #define PLAYER "org.mpris.MediaPlayer2.Player"
 #define QUEUE 32
 
-enum { NEXT = 1, PREVIOUS, TOGGLE, RESUME, PAUSE, SEEK, VOLUME, SHUFFLE, REPEAT };
+enum { NEXT = 1, PREVIOUS, TOGGLE, RESUME, PAUSE, SEEK, VOLUME, SHUFFLE, REPEAT, RAISE };
 
 typedef struct { int kind; uint64_t num; float level; } order;
 
@@ -53,8 +53,8 @@ static int get_fixed(sd_bus *b, const char *p, const char *i, const char *name, 
     if (!strcmp(name, "Identity")) return sd_bus_message_append(r, "s", "Bleedzer");
     if (!strcmp(name, "DesktopEntry")) return sd_bus_message_append(r, "s", "bleedzer");
     if (!strncmp(name, "Supported", 9)) return sd_bus_message_append(r, "as", 0);
-    if (!strcmp(name, "CanControl")) return sd_bus_message_append(r, "b", 1);
-    if (!strcmp(name, "CanQuit") || !strcmp(name, "CanRaise") || !strcmp(name, "HasTrackList")) return sd_bus_message_append(r, "b", 0);
+    if (!strcmp(name, "CanControl") || !strcmp(name, "CanRaise")) return sd_bus_message_append(r, "b", 1);
+    if (!strcmp(name, "CanQuit") || !strcmp(name, "HasTrackList")) return sd_bus_message_append(r, "b", 0);
     return sd_bus_message_append(r, "d", 1.0); // the rates
 }
 
@@ -127,6 +127,7 @@ static int call(sd_bus_message *msg, void *u, sd_bus_error *e) {
     media *m = u;
     const char *name = sd_bus_message_get_member(msg);
     if (!strcmp(name, "Next")) push(m, NEXT, 0, 0);
+    else if (!strcmp(name, "Raise")) push(m, RAISE, 0, 0);
     else if (!strcmp(name, "Previous")) push(m, PREVIOUS, 0, 0);
     else if (!strcmp(name, "PlayPause")) push(m, TOGGLE, 0, 0);
     else if (!strcmp(name, "Play")) push(m, RESUME, 0, 0);
@@ -302,21 +303,35 @@ static int noted(sd_bus_message *r, void *u, sd_bus_error *e) {
     return 0;
 }
 
+static int note(const char *title, const char *body, const char *art) {
+    sd_bus_message *m = NULL;
+    int r = sd_bus_message_new_method_call(note_bus, &m, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                                           "org.freedesktop.Notifications", "Notify");
+    if (r >= 0) r = sd_bus_message_append(m, "susssas", "Bleedzer", note_id, "bleedzer", title, body, 0);
+    if (r >= 0) r = sd_bus_message_open_container(m, 'a', "{sv}");
+    if (r >= 0) r = sd_bus_message_append(m, "{sv}", "desktop-entry", "s", "bleedzer");
+    if (r >= 0) r = sd_bus_message_append(m, "{sv}", "transient", "b", 1);
+    if (r >= 0 && *art) r = sd_bus_message_append(m, "{sv}", "image-path", "s", art);
+    if (r >= 0) r = sd_bus_message_close_container(m);
+    if (r >= 0) r = sd_bus_message_append(m, "i", -1);
+    if (r >= 0) r = sd_bus_call_async(note_bus, NULL, m, noted, NULL, 0);
+    sd_bus_message_unref(m);
+    return r;
+}
+
 // Never waits for the notification server: its answer is read on the next call.
-void bd_notify(const uint8_t *address, size_t address_n, const uint8_t *title, size_t title_n, const uint8_t *body, size_t body_n) {
+void bd_notify(const uint8_t *address, size_t address_n, const uint8_t *title, size_t title_n, const uint8_t *body, size_t body_n,
+               const uint8_t *art, size_t art_n) {
     pthread_mutex_lock(&note_mu);
     if (!note_bus) note_bus = bd_connect(address, address_n);
-    char *t = copy(title, title_n), *b = copy(body, body_n);
-    if (note_bus && t && b) {
+    char *t = copy(title, title_n), *b = copy(body, body_n), *a = copy(art, art_n);
+    if (note_bus && t && b && a) {
         int r;
         while ((r = sd_bus_process(note_bus, NULL)) > 0) {}
-        if (r >= 0)
-            r = sd_bus_call_method_async(note_bus, NULL, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
-                                         "org.freedesktop.Notifications", "Notify", noted, NULL, "susssasa{sv}i",
-                                         "Bleedzer", note_id, "bleedzer", t, b, 0, 1, "desktop-entry", "s", "bleedzer", -1);
+        if (r >= 0) r = note(t, b, a);
         if (r >= 0) r = sd_bus_flush(note_bus);
         if (r < 0) note_bus = sd_bus_flush_close_unref(note_bus);
     }
-    free(t), free(b);
+    free(t), free(b), free(a);
     pthread_mutex_unlock(&note_mu);
 }

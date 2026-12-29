@@ -61,9 +61,10 @@ test "the desktop sees the player and can order it about" {
             assert all.contains(want)
         }
         assert !all.contains("xesam:url")
-        let root = ask(m, at[0], ["get-property", NAME, OBJECT, "org.mpris.MediaPlayer2", "Identity", "DesktopEntry"], mut got)
-        assert root.contains("Bleedzer")
+        let root = ask(m, at[0], ["get-property", NAME, OBJECT, "org.mpris.MediaPlayer2", "Identity", "DesktopEntry", "CanRaise"], mut got)
+        assert root.contains("Bleedzer") && root.contains("b true")
 
+        let _ = ask(m, at[0], ["call", NAME, OBJECT, "org.mpris.MediaPlayer2", "Raise"], mut got)
         for method in ["Next", "Previous", "PlayPause", "Play", "Pause", "Stop"] {
             let _ = ask(m, at[0], ["call", NAME, OBJECT, PLAYER, method.clone()], mut got)
         }
@@ -74,7 +75,7 @@ test "the desktop sees the player and can order it about" {
         let _ = ask(m, at[0], ["set-property", NAME, OBJECT, PLAYER, "Shuffle", "b", "true"], mut got)
         let _ = ask(m, at[0], ["set-property", NAME, OBJECT, PLAYER, "LoopStatus", "s", "Track"], mut got)
         let want: Vec<model.ToPlayer> = [
-            .Next, .Previous, .Toggle, .Resume, .Pause, .Pause, .Seek { ms: 0 }, .Seek { ms: 6000 }, .Seek { ms: 7000 },
+            .Raise, .Next, .Previous, .Toggle, .Resume, .Pause, .Pause, .Seek { ms: 0 }, .Seek { ms: 6000 }, .Seek { ms: 7000 },
             .Volume(0.25), .Shuffle(true), .Repeat(.One),
         ]
         assert got.len() == want.len()
@@ -95,6 +96,34 @@ fn text(order: model.ToPlayer) -> str {
         .Volume(v) => "volume ${v}",
         .Shuffle(on) => "shuffle $on",
         .Repeat(r) => "repeat ${r}",
+        .Raise => "raise",
         _ => "other",
+    }
+}
+
+/// All that goes over the bus while `act` runs.
+fn overheard(address: str, act: () -> ()) -> str needs { std.sys.Process, std.tasks.Tasks } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "timeout 1 dbus-monitor --address '$address'; true")
+    scope {
+        let monitor = fork { try { std.sys.Process.run(cmd)?.stdout.clone() } catch {
+            std.sys.Nonzero { output } => "failed: ${output.stderr}",
+            std.sys.IoError { .. } => "failed: io",
+        } }
+        std.tasks.sleep(std.time.millis(400)) ?? ()
+        act()
+        monitor.join_ok()
+    }
+}
+
+test "a notification carries the words and the picture" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Dbus } {
+        let (address, pid) = private_bus()?
+        defer stop(pid)
+        let said = overheard(address, { => notify_on(address, ("Song", "Ana & Bo\nLP"), "/c/art jpg") })
+        for want in ["member=Notify", "\"Song\"", "\"Ana &amp; Bo\nLP\"", "\"image-path\"", "\"/c/art jpg\"", "\"desktop-entry\"", "\"transient\""] {
+            assert said.contains(want)
+        }
     }
 }

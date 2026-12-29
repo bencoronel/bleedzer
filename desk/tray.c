@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <systemd/sd-bus.h>
 
 #define ITEM "/StatusNotifierItem"
@@ -16,8 +17,8 @@
 sd_bus *bd_connect(const uint8_t *address, size_t n);
 
 // The orders; the menu's items carry the same numbers.
-enum { WINDOW = 1, TOGGLE, NEXT, PREVIOUS, QUIT, LINE_A, LINE_B, LINE_C, LOVE, LOUDER, QUIETER, MUTE };
-static const int order_of[] = { WINDOW, LINE_A, TOGGLE, NEXT, PREVIOUS, LOVE, LINE_B, LOUDER, QUIETER, MUTE, LINE_C, QUIT };
+enum { WINDOW = 1, TOGGLE, NEXT, PREVIOUS, QUIT, LINE_A, LINE_B, LOVE, MUTE, LOUDER, QUIETER }; // the last two are the wheel, not in the menu
+static const int order_of[] = { WINDOW, LINE_A, TOGGLE, NEXT, PREVIOUS, LOVE, MUTE, LINE_B, QUIT };
 
 typedef struct {
     sd_bus *bus;
@@ -26,6 +27,8 @@ typedef struct {
     uint32_t revision;
     int queue[QUEUE];
     unsigned head, count;
+    int wheel; // what has turned short of a notch
+    int notch; // 1 on GNOME AppIndicator, 120 on Plasma
 } tray;
 
 static void push(tray *t, int order) {
@@ -73,11 +76,38 @@ static int get_item(sd_bus *b, const char *p, const char *i, const char *name, s
     return x < 0 ? x : sd_bus_message_close_container(r);
 }
 
+// A notch as Plasma counts it (120); GNOME's AppIndicator sends 1 per notch instead.
+#define NOTCH 120
+
+static int notch_of(sd_bus *bus) {
+    sd_bus_message *r = NULL;
+    int has = 0;
+    if (sd_bus_call_method(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", NULL, &r, "s", "org.gnome.Shell") >= 0) {
+        sd_bus_message_read(r, "b", &has);
+        sd_bus_message_unref(r);
+    }
+    return has ? 1 : NOTCH;
+}
+
 static int item_call(sd_bus_message *msg, void *u, sd_bus_error *e) {
     (void)e;
-    const char *name = sd_bus_message_get_member(msg);
-    if (!strcmp(name, "Activate")) push(u, WINDOW);
-    else if (!strcmp(name, "SecondaryActivate")) push(u, TOGGLE);
+    tray *t = u;
+    const char *name = sd_bus_message_get_member(msg), *way;
+    int32_t turn;
+    if (!strcmp(name, "Scroll")) {
+        int x = sd_bus_message_read(msg, "is", &turn, &way);
+        if (x < 0) return x;
+        // Up is louder. The other way it starts afresh.
+        if (!strcasecmp(way, "vertical")) {
+            int step = t->notch > 0 ? t->notch : NOTCH;
+            if ((turn < 0) != (t->wheel < 0)) t->wheel = 0;
+            t->wheel += turn > step * QUEUE ? step * QUEUE : turn < -step * QUEUE ? -step * QUEUE : turn;
+            for (; t->wheel >= step; t->wheel -= step) push(t, LOUDER);
+            for (; t->wheel <= -step; t->wheel += step) push(t, QUIETER);
+        }
+    }
+    else if (!strcmp(name, "Activate")) push(t, WINDOW);
+    else if (!strcmp(name, "SecondaryActivate")) push(t, TOGGLE);
     return sd_bus_reply_method_return(msg, "");
 }
 
@@ -96,7 +126,7 @@ static const char *label(const tray *t, int id, char out[static 128]) {
     case NEXT: return line(t, 4, out);
     case PREVIOUS: return line(t, 5, out);
     case QUIT: return line(t, 6, out);
-    case LOVE: case LOUDER: case QUIETER: case MUTE: return line(t, 7 + id - LOVE, out);
+    case LOVE: case MUTE: return line(t, 7 + id - LOVE, out);
     default: return NULL;
     }
 }
@@ -141,7 +171,7 @@ static int menu_call(sd_bus_message *msg, void *u, sd_bus_error *e) {
     if (!strcmp(name, "GetLayout")) {
         char text[128];
         if (x >= 0) x = sd_bus_message_read(msg, "i", &id);
-        if (x >= 0 && id != 0 && !label(t, id, text) && (id < LINE_A || id > LINE_C)) {
+        if (x >= 0 && id != 0 && !label(t, id, text) && (id < LINE_A || id > LINE_B)) {
             sd_bus_message_unref(r);
             return sd_bus_error_set(e, SD_BUS_ERROR_INVALID_ARGS, "no such item");
         }
@@ -244,6 +274,7 @@ uint64_t bd_tray_open(const uint8_t *address, size_t n) {
     }
     // Asked once and waited for, briefly: a window may only start hidden if the icon is there.
     sd_bus_set_method_call_timeout(t->bus, 1000000);
+    t->notch = notch_of(t->bus);
     const char *me = NULL;
     int host = 0;
     if (sd_bus_get_property_trivial(t->bus, WATCHER, "/StatusNotifierWatcher", WATCHER, "IsStatusNotifierHostRegistered", NULL, 'b', &host) >= 0
@@ -274,6 +305,19 @@ void bd_tray_show(uint64_t h, const uint8_t *title, size_t n, const uint8_t *wor
         sd_bus_emit_signal(t->bus, MENU, "com.canonical.dbusmenu", "LayoutUpdated", "ui", ++t->revision, 0);
     }
     sd_bus_flush(t->bus);
+}
+
+// Plasma's own bar for the volume of a player, over the screen for a moment. Other desktops have none: nobody answers.
+void bd_tray_volume(uint64_t h, int32_t percent) {
+    tray *t = (tray *)(uintptr_t)h;
+    sd_bus_message *m = NULL;
+    int r = sd_bus_message_new_method_call(t->bus, &m, "org.kde.plasmashell", "/org/kde/osdService", "org.kde.osdService", "mediaPlayerVolumeChanged");
+    if (r >= 0) r = sd_bus_message_append(m, "iss", percent, "Bleedzer", "bleedzer");
+    if (r >= 0) r = sd_bus_message_set_expect_reply(m, 0);
+    if (r >= 0) r = sd_bus_message_set_auto_start(m, 0);
+    if (r >= 0) r = sd_bus_send(t->bus, m, NULL);
+    if (r >= 0) sd_bus_flush(t->bus);
+    sd_bus_message_unref(m);
 }
 
 // Serves what has arrived, without waiting, and hands over the next order, or 0.

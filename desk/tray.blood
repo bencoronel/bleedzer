@@ -4,6 +4,7 @@ namespace desk
 pub linear struct Tray { priv h: u64 }
 
 @derive(Copy, Eq, Show)
+/// `Louder` and `Quieter` are the wheel over the icon; the rest, its menu and its buttons.
 pub enum TrayOrder { Window, Toggle, Next, Previous, Quit, Love, Louder, Quieter, Mute }
 
 pub fn Tray.open() -> Tray needs { Dbus } fails { Failed } { tray_at("")? }
@@ -24,16 +25,19 @@ pub struct TrayState {
     pub title: str = ""
     pub playing: bool = false
     pub shown: bool = true
-    /// The menu, a line each: hide, show, pause, play, next, previous, quit, favorite, volume up, volume down, mute.
+    /// The menu, a line each: hide, show, pause, play, next, previous, quit, favorite, mute.
     /// One that is empty or missing does not show.
     pub words: str = "Hide Bleedzer\nShow Bleedzer\nPause\nPlay\nNext\nPrevious\nQuit"
 }
 
 pub fn Tray.show(t: Tray, state: TrayState) needs { Dbus } { Dbus.tray_show(t.h, std.bytes.of_str(state.title), std.bytes.of_str(state.words), flag(state.playing), flag(state.shown)) }
 
+/// Shows how loud it is, from 0 to 1, where the desktop shows the volume. Only Plasma does.
+pub fn Tray.volume(t: Tray, at: f32) needs { Dbus } { Dbus.tray_volume(t.h, (at * 100.0 + 0.5).to_i32()) }
+
 /// What was pressed, if anything. It serves the bus too, and never waits.
 pub fn Tray.next(t: Tray) -> Option<TrayOrder> needs { Dbus } {
-    match Dbus.tray_next(t.h) { 1 => .Some(TrayOrder.Window), 2 => .Some(TrayOrder.Toggle), 3 => .Some(TrayOrder.Next), 4 => .Some(TrayOrder.Previous), 5 => .Some(TrayOrder.Quit), 9 => .Some(TrayOrder.Love), 10 => .Some(TrayOrder.Louder), 11 => .Some(TrayOrder.Quieter), 12 => .Some(TrayOrder.Mute), _ => .None }
+    match Dbus.tray_next(t.h) { 1 => .Some(TrayOrder.Window), 2 => .Some(TrayOrder.Toggle), 3 => .Some(TrayOrder.Next), 4 => .Some(TrayOrder.Previous), 5 => .Some(TrayOrder.Quit), 8 => .Some(TrayOrder.Love), 9 => .Some(TrayOrder.Mute), 10 => .Some(TrayOrder.Louder), 11 => .Some(TrayOrder.Quieter), _ => .None }
 }
 
 pub fn Tray.close(move t: Tray) needs { Dbus } {

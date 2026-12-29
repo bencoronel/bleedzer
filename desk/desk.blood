@@ -6,6 +6,8 @@ pub shareable extern service Bell {
     pub fn new() -> i32 = "bd_wake_new"
     pub fn ring(fd: i32) = "bd_wake_ring"
     pub fn clear(fd: i32) = "bd_wake_clear"
+    /// For a thread without a loop of its own: sleeps until `fd` rings, `also` (-1 for none) is readable or `ms` pass (-1 for ever), and clears it.
+    pub fn wait(fd: i32, also: i32, ms: i32) = "bd_wake_wait"
     /// A bell that the system rings when it wants the program to end, as when the person logs out. To call once.
     pub fn leave() -> i32 = "bd_leave_new"
     /// Whether it has rung.

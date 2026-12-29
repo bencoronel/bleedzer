@@ -12,8 +12,9 @@ pub shareable extern service Dbus {
     priv fn tray_there(h: u64) -> i32 = "bd_tray_there"
     priv fn tray_show(h: u64, title: [u8], words: [u8], on: i32, shown: i32) = "bd_tray_show"
     priv fn tray_next(h: u64) -> i32 = "bd_tray_next"
+    priv fn tray_volume(h: u64, percent: i32) = "bd_tray_volume"
     priv fn tray_close(h: u64) = "bd_tray_close"
-    priv fn notify(address: [u8], title: [u8], body: [u8]) = "bd_notify"
+    priv fn notify(address: [u8], title: [u8], body: [u8], art: [u8]) = "bd_notify"
 }
 
 /// The player as the desktop sees it: `org.mpris.MediaPlayer2.bleedzer`.
@@ -73,6 +74,7 @@ pub fn Media.next(m: Media) -> Option<model.ToPlayer> needs { Dbus } {
         7 => .Some(model.ToPlayer.Volume(level)),
         8 => .Some(model.ToPlayer.Shuffle(num != 0)),
         9 => .Some(model.ToPlayer.Repeat(if num == 1 { model.Repeat.All } else if num == 2 { model.Repeat.One } else { model.Repeat.Off })),
+        10 => .Some(model.ToPlayer.Raise),
         _ => .None,
     }
 }
@@ -82,11 +84,12 @@ pub fn Media.close(move m: Media) needs { Dbus } {
     Dbus.close(h)
 }
 
-/// A notification that takes the place of the one before.
-pub fn notify(title: str, text: str) needs { Dbus } { notify_on("", title, text) }
+/// A notification that takes the place of the one before. `art` is the path of a picture, or "".
+pub fn notify(title: str, text: str, art: str) needs { Dbus } { notify_on("", (title.clone(), text.clone()), art) }
 
-priv fn notify_on(address: str, title: str, text: str) needs { Dbus } {
+/// `words` are the title and what goes under it.
+priv fn notify_on(address: str, words: (str, str), art: str) needs { Dbus } {
     // Servers read the body as markup.
-    let body = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    Dbus.notify(std.bytes.of_str(address), std.bytes.of_str(title), std.bytes.of_str(body))
+    let body = words.1.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    Dbus.notify(std.bytes.of_str(address), std.bytes.of_str(words.0), std.bytes.of_str(body), std.bytes.of_str(art))
 }
