@@ -4,22 +4,38 @@
 
 <p align="center">An unofficial Deezer player for Linux, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
+<p align="center">
+  <a href="#install">Install</a> · <a href="#whats-next">What's next</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#build">Build</a>
+</p>
+
+<p align="center"><img src="docs/home.png" alt="The start page in the dark theme"></p>
+
 > [!WARNING]
-> Bleedzer is not affiliated with or endorsed by Deezer. It relies on private interfaces, which may go against Deezer's terms of use and can stop working at any time. Use it at your own risk.
+> Not affiliated with or endorsed by Deezer. Bleedzer uses private interfaces: it may go against Deezer's terms of use and can stop working at any time. Use it at your own risk.
 
 ## Features
 
-- Search, explore, Flow, mixes, podcasts and live radio
-- Your favorites and playlists, with editing
-- Synced lyrics and a queue you can reorder
+- Search, Flow, mixes, podcasts and live radio
+- Favorites and playlists you can edit and reorder
+- Synced lyrics
 - Media keys, notifications and a tray icon
 - Light and dark themes, in English and Spanish
 
 Whole songs need a Deezer account, within the limits of its plan. Without one you get 30-second previews. There are no downloads.
 
+| Album, in the light theme | Lyrics | Queue |
+| :---: | :---: | :---: |
+| <img src="docs/album.png" alt="An album in the light theme"> | <img src="docs/lyrics.png" alt="Lyrics that follow the song"> | <img src="docs/queue.png" alt="The queue, with handles to reorder it"> |
+
+<sub>The music in the screenshots is made up.</sub>
+
+## What's next
+
+The interface currently mimics Deezer's web player. The plan is to replace it with one that feels native to the desktop, with right-click menus throughout and other things you expect from a desktop app.
+
 ## Install
 
-You need x86-64 Linux from about 2024 or later, with a Vulkan driver.
+For x86-64 Linux from about 2024 or later, with a Vulkan driver.
 
 1. Install the libraries:
 
@@ -44,7 +60,7 @@ You need x86-64 Linux from about 2024 or later, with a Vulkan driver.
 
 To update, repeat step 2. To uninstall, run `tools/install.sh --remove`.
 
-## Keyboard shortcuts
+## Shortcuts
 
 | Key | Action |
 | --- | --- |
@@ -60,7 +76,9 @@ To update, repeat step 2. To uninstall, run `tools/install.sh --remove`.
 
 ## Privacy
 
-You sign in on Deezer's page, in your browser, and the session is kept in your system keyring. There are no analytics, but Deezer is told what you play, as in its own player.
+- You sign in on Deezer's page, in your browser. The session stays in your system keyring.
+- Your library is cached in `~/.cache/bleedzer` until you sign out.
+- No analytics. Deezer is told what you play, as in its own player.
 
 ## Build
 

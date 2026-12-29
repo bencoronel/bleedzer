@@ -17,7 +17,7 @@ done
 install -Dm755 out/bleedzer "$root/bin/bleedzer"
 install -Dm644 -t "$root/lib" /usr/local/lib/libwgpu_native.so
 patchelf --set-rpath '$ORIGIN/../lib' "$root/bin/bleedzer"
-cp -r assets LICENSE README.md "$root"
+cp -r assets docs LICENSE README.md "$root"
 install -Dm755 -t "$root/tools" tools/install.sh
 mkdir "$root/licenses"
 cp "$blood/LICENSE" "$root/licenses/Blood-LICENSE.txt"
