@@ -1,0 +1,101 @@
+/// The start page and the library as they were last seen, in `pages.json` of the cache: they show while the session opens.
+namespace bleedzer
+
+/// How many songs of a page are kept: as many as Deezer gives at once.
+priv const PAGE_TRACKS: u64 = 100
+priv const PAGES_BYTES: u64 = 16_777_216
+
+/// Whose they are goes with them.
+pub struct SavedPages { pub account: model.Account, pub pages: Vec<model.Page> }
+
+// The file's own shape, so that model needs no JSON derives.
+@derive(std.Json)
+priv struct PagesFile { id: str = "", name: str = "", picture: str = "", plan: str = "", best: str = "", pages: Vec<PageFile> = [] }
+
+@derive(std.Json)
+priv struct PageFile { place: str = "", title: str = "", subtitle: str = "", cover: str = "", tracks: Vec<SongFile> = [], total: u64 = 0, shelves: Vec<ShelfFile> = [], note: str = "", about: str = "" }
+
+@derive(std.Json)
+priv struct ShelfFile { title: str = "", sub: str = "", more: str = "", wrap: bool = false, albums: Vec<AlbumFile> = [], playlists: Vec<PlaylistFile> = [], artists: Vec<ArtistFile> = [], cards: Vec<CardFile> = [], tracks: Vec<SongFile> = [] }
+
+@derive(std.Json)
+priv struct AlbumFile { id: str = "", title: str = "", artists: Vec<ArtistFile> = [], cover: str = "", date: str = "", explicit: bool = false }
+
+@derive(std.Json)
+priv struct PlaylistFile { id: str = "", title: str = "", owner: str = "", cover: str = "", tracks: u64 = 0, mine: bool = false }
+
+@derive(std.Json)
+priv struct CardFile { place: str = "", title: str = "", sub: str = "", note: str = "", cover: str = "", round: bool = false, explicit: bool = false, color: Option<u32> = .None, mine: bool = false }
+
+priv fn pages_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.cache_dir() is .Some(c) { .Some(std.path.join(c, "bleedzer")) } else { .None }
+}
+
+/// The pages that are kept: the ones the app opens with or fills the sidebar from.
+pub fn kept_page(p: model.Place) -> bool { match p { .Home | .Loved | .Albums | .Artists | .Playlists | .Podcasts => true, _ => false } }
+
+/// What to keep of this run; `.None` leaves what there is.
+pub fn State.saved_pages(s: State) -> Option<SavedPages> {
+    let .Some(account) = s.account else { return .None }
+    if s.waking { return .None }
+    let pages = [p.clone() for p in s.recent if kept_page(p.place)]
+    if s.page is .Some(p) { if kept_page(p.place) { pages.push(p.clone()) } }
+    for p in mut pages { for t in mut p.tracks { t.loved = s.hearts.get(t.id) ?? t.loved } }
+    .Some(SavedPages { account: account.clone(), pages })
+}
+
+pub fn save_pages(s: SavedPages) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(dir) = pages_dir() else { return }
+    let a = s.account
+    let pages = [PageFile {
+        place: place_name(p.place), title: p.title.clone(), subtitle: p.subtitle.clone(), cover: p.cover.clone(), total: p.total, note: p.note.clone(), about: p.about.clone()
+        tracks: [song_file(p.tracks[i]) for i in 0..std.num.min(p.tracks.len(), PAGE_TRACKS)], shelves: [shelf_file(sh) for sh in p.shelves]
+    } for p in s.pages]
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(std.path.join(dir, "pages.json"), std.json.encode(PagesFile { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone(), plan: a.plan.clone(), best: quality_name(a.best), pages }))?
+}
+
+/// A missing or broken file means none.
+pub fn load_pages() -> Option<SavedPages> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = pages_dir() else { return .None }
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded(std.path.join(dir, "pages.json"), PAGES_BYTES)?
+        let f = std.json.decode<PagesFile>(bytes.to_str()?)?
+        if f.id.is_empty() { return .None }
+        let pages = [model.Page {
+            place: place_named(p.place), title: p.title.clone(), subtitle: p.subtitle.clone(), cover: p.cover.clone(), total: p.total, note: p.note.clone(), about: p.about.clone()
+            tracks: [song_of(t) for t in p.tracks], shelves: [shelf_of(sh) for sh in p.shelves]
+        } for p in f.pages]
+        .Some(SavedPages { account: model.Account { id: f.id.clone(), name: f.name.clone(), picture: f.picture.clone(), plan: f.plan.clone(), best: quality_named(f.best) }, pages })
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None
+    }
+}
+
+pub fn forget_pages() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(dir) = pages_dir() else { return }
+    let path = std.path.join(dir, "pages.json")
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+priv fn shelf_file(sh: model.Shelf) -> ShelfFile {
+    ShelfFile {
+        title: sh.title.clone(), sub: sh.sub.clone(), more: if sh.more is .Some(p) { place_name(p) } else { "" }, wrap: sh.wrap
+        albums: [AlbumFile { id: a.id.clone(), title: a.title.clone(), artists: [artist_file(x) for x in a.artists], cover: a.cover.clone(), date: a.date.clone(), explicit: a.explicit } for a in sh.albums]
+        playlists: [PlaylistFile { id: p.id.clone(), title: p.title.clone(), owner: p.owner.clone(), cover: p.cover.clone(), tracks: p.tracks, mine: p.mine } for p in sh.playlists]
+        artists: [artist_file(a) for a in sh.artists]
+        cards: [CardFile { place: place_name(c.place), title: c.title.clone(), sub: c.sub.clone(), note: c.note.clone(), cover: c.cover.clone(), round: c.round, explicit: c.explicit, color: c.color, mine: c.mine } for c in sh.cards]
+        tracks: [song_file(t) for t in sh.tracks]
+    }
+}
+
+priv fn shelf_of(sh: ShelfFile) -> model.Shelf {
+    model.Shelf {
+        title: sh.title.clone(), sub: sh.sub.clone(), more: if sh.more.is_empty() { .None } else { .Some(place_named(sh.more)) }, wrap: sh.wrap
+        albums: [model.Album { id: a.id.clone(), title: a.title.clone(), artists: [artist_of(x) for x in a.artists], cover: a.cover.clone(), date: a.date.clone(), explicit: a.explicit } for a in sh.albums]
+        playlists: [model.Playlist { id: p.id.clone(), title: p.title.clone(), owner: p.owner.clone(), cover: p.cover.clone(), tracks: p.tracks, mine: p.mine } for p in sh.playlists]
+        artists: [artist_of(a) for a in sh.artists]
+        cards: [model.Card { place: place_named(c.place), title: c.title.clone(), sub: c.sub.clone(), note: c.note.clone(), cover: c.cover.clone(), round: c.round, explicit: c.explicit, color: c.color, mine: c.mine } for c in sh.cards]
+        tracks: [song_of(t) for t in sh.tracks]
+    }
+}

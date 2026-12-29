@@ -121,3 +121,22 @@ test "only Deezer's own pages are opened in the browser" {
     p.asked(.Visit("https://www.deezer.com.evil.test/"), 0, mut out)
     assert porter_said(mut out) == ["visit https://www.deezer.com/account"]
 }
+
+test "an empty keyring is told, unless a sign-in has begun" {
+    let p = Porter {}
+    let out: Vec<PorterOut> = []
+    p.remembered("", mut out)
+    assert out.len() == 1 && out[0] is .Window(.Nobody)
+    out = []
+    p.asked(.SignIn("new"), 0, mut out)
+    let _ = porter_said(mut out)
+    p.remembered("", mut out)
+    assert out.is_empty()
+}
+
+test "the porter only keeps time while a sign-in is under way" {
+    let p = Porter {}
+    assert p.rest() == -1
+    let _ = begin(mut p, 0)
+    assert p.rest() == 1000
+}

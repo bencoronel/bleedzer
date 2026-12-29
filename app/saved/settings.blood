@@ -86,7 +86,7 @@ pub fn Settings.save(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std.
     std.sys.Fs.make_dir_all(dir)?
     let file = SettingsFile {
         volume: s.volume, even_volume: s.even,
-        quality: match s.quality { .Mp3_128 => "mp3_128", .Mp3_320 => "mp3_320", .Flac => "flac" },
+        quality: quality_name(s.quality),
         zoom: s.zoom,
         width: s.width,
         height: s.height,
@@ -107,7 +107,7 @@ priv fn parse_settings(text: str, system: model.Lang) -> Settings fails { std.js
     let f = std.json.decode<SettingsFile>(text)?
     Settings {
         volume: within(f.volume, 0.0, 1.0), even: f.even_volume,
-        quality: match f.quality { "mp3_128" => .Mp3_128, "mp3_320" => .Mp3_320, _ => .Flac },
+        quality: quality_named(f.quality),
         zoom: within(f.zoom, ZOOM_MIN, ZOOM_MAX),
         width: within(f.width, 640.0, 10000.0),
         height: within(f.height, 480.0, 10000.0),
@@ -122,6 +122,9 @@ priv fn parse_settings(text: str, system: model.Lang) -> Settings fails { std.js
         flow_pinned: f.flow_pinned, shut_quick: f.shut_quick, shut_lists: f.shut_lists,
     }
 }
+
+fn quality_name(q: model.Quality) -> str { match q { .Mp3_128 => "mp3_128", .Mp3_320 => "mp3_320", .Flac => "flac" } }
+fn quality_named(s: str) -> model.Quality { match s { "mp3_128" => .Mp3_128, "mp3_320" => .Mp3_320, _ => .Flac } }
 
 priv fn within(x: f32, low: f32, high: f32) -> f32 {
     if x < low { low } else if x > high { high } else { x }

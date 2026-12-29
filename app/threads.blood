@@ -5,8 +5,9 @@ namespace bleedzer
 pub enum KeyringJob { Save(str), Forget, Stop }
 
 /// The keyring may ask the person to unlock it, so it has a thread of its own.
-priv fn keyring_on(jobs: std.sync.Channel<KeyringJob>, found: std.sync.Channel<str>, window: std.sync.Channel<model.News>, bell: i32) needs { std.sys.Process, desk.Bell } {
-    if desk.Keyring.load() is .Some(arl) { let _ = found.try_send(arl.clone()) }
+priv fn keyring_on(jobs: std.sync.Channel<KeyringJob>, found: std.sync.Channel<str>, window: std.sync.Channel<model.News>, bell: i32, porter: i32) needs { std.sys.Process, desk.Bell } {
+    let _ = found.try_send(desk.Keyring.load() ?? "")
+    desk.Bell.ring(porter)
     loop {
         let job = jobs.recv() catch { std.sync.ChannelClosed => return }
         try {
@@ -91,10 +92,11 @@ pub fn Porter.heard(mut p: Porter, move news: model.News, mut out: Vec<PorterOut
     out.push(.Window(move news))
 }
 
-/// The `arl` the keyring had at the start.
+/// The `arl` the keyring had at the start, or "".
 pub fn Porter.remembered(mut p: Porter, arl: str, mut out: Vec<PorterOut>) {
     p.kept = arl.clone()
-    if !p.spoken { p.sign_in(arl, mut out) }
+    if p.spoken { return }
+    if arl.is_empty() { out.push(.Window(.Nobody)) } else { p.sign_in(arl, mut out) }
 }
 
 /// Another instance handed over `url`. Never log it.
@@ -116,6 +118,9 @@ pub fn Porter.opened(mut p: Porter, ok: bool, mut out: Vec<PorterOut>) {
     p.signin.opened(ok, mut effects)
     p.carry(move effects, mut out)
 }
+
+/// How long it may sleep if nobody rings, in milliseconds: only a sign-in under way has a time to keep.
+pub fn Porter.rest(p: Porter) -> i32 { if p.signin.pending() { 1000 } else { -1 } }
 
 /// The sign-in's time.
 pub fn Porter.turn(mut p: Porter, now_ms: u64, mut out: Vec<PorterOut>) {
@@ -181,8 +186,9 @@ priv fn deliver(mut p: Porter, mut out: Vec<PorterOut>, window: std.sync.Channel
     }
 }
 
+/// Sleeps until `ours` rings, which whoever sends to `asks`, `news` or `found` does, or another instance calls.
 /// `started` hears whether this is the instance that runs: a later one hands `link` over and leaves.
-priv fn porter_on(link: str, started: std.sync.Channel<u8>, asks: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>, found: std.sync.Channel<str>, window: std.sync.Channel<model.News>, library: std.sync.Channel<model.Ask>, player: std.sync.Channel<model.ToPlayer>, keyring: std.sync.Channel<KeyringJob>, bell: i32) needs { desk.Bell, desk.System, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn porter_on(link: str, started: std.sync.Channel<u8>, asks: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>, found: std.sync.Channel<str>, window: std.sync.Channel<model.News>, library: std.sync.Channel<model.Ask>, player: std.sync.Channel<model.ToPlayer>, keyring: std.sync.Channel<KeyringJob>, bell: i32, ours: i32) needs { desk.Bell, desk.System, std.sys.Env, std.sys.Fs, std.sys.Process } {
     // Without a socket the app still runs; it just cannot hear other instances.
     let single: Option<desk.Single> = try {
         match desk.Single.open(link)? {
@@ -199,14 +205,14 @@ priv fn porter_on(link: str, started: std.sync.Channel<u8>, asks: std.sync.Chann
     }
     let p = Porter {}
     let out: Vec<PorterOut> = []
-    loop {
+    let listener: i32 = if single is .Some(s) { s.fd() } else { -1 }
+    let open = true
+    while open {
+        desk.Bell.wait(ours, listener, p.rest())
         let now: u64 = std.perf.now_ns() / 1_000_000
-        match asks.recv_timeout(20_000_000) {
-            .Ok(ask) => {
-                if ask is .Quit { break }
-                p.asked(move ask, now, mut out)
-            }
-            .Err(e) => { if e is .Closed { break } }
+        while asks.try_recv() is .Ok(ask) {
+            if ask is .Quit { open = false; break }
+            p.asked(move ask, now, mut out)
         }
         while found.try_recv() is .Ok(arl) { p.remembered(arl, mut out) }
         while news.try_recv() is .Ok(n) { p.heard(move n, mut out) }
@@ -228,9 +234,10 @@ priv fn porter_on(link: str, started: std.sync.Channel<u8>, asks: std.sync.Chann
 /// The app. A thread stuck on the network or the keyring does not keep it open after the window is closed.
 pub fn run_with_threads() -> u8 needs { ui.WindowHost, desk.Bell, desk.System, desk.Dbus, net.Http, sound.Mpv, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } {
     let bell = desk.Bell.new()
+    let porter = desk.Bell.new()
     let lines = Lines {
         ask: std.sync.Channel.new(0), news: std.sync.Channel.new(0), deck: std.sync.Channel.new(0)
-        told: std.sync.Channel.new(0), wants: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), bell
+        told: std.sync.Channel.new(0), wants: std.sync.Channel.new(0), painted: std.sync.Channel.new(0), bell, porter
     }
     let library = std.sync.Channel.new<model.Ask>(0)
     let keyring = std.sync.Channel.new<KeyringJob>(0)
@@ -241,7 +248,7 @@ pub fn run_with_threads() -> u8 needs { ui.WindowHost, desk.Bell, desk.System, d
     let done = std.sync.Channel.new<u8>(0)
     // The channels go one by one: a fork cannot capture the linear `Lines` they are part of.
     let code = run_threads(lines, lines.ask, lines.news, lines.deck, lines.told, lines.wants, lines.painted, library, keyring, lib_news, found, started, porter_done, done)
-    let Lines { ask, news, deck, told, wants, painted, bell: _ } = move lines
+    let Lines { ask, news, deck, told, wants, painted, bell: _, porter: _ } = move lines
     ask.release()
     news.release()
     deck.release()
@@ -275,6 +282,7 @@ priv fn run_threads(
     done: std.sync.Channel<u8>,
 ) -> u8 needs { ui.WindowHost, desk.Bell, desk.System, desk.Dbus, net.Http, sound.Mpv, std.tasks.Tasks, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } {
     let bell = lines.bell
+    let ours = lines.porter
     let link: str = ""
     for a in std.os.args() { if a.starts_with("deezer://") { link = a.clone() } }
     // The process's environment is not shareable between threads: each gets a copy.
@@ -282,7 +290,7 @@ priv fn run_threads(
     let code: u8 = 0
     scope {
         let porter = fork {
-            provide { std.sys.Env.Fixed(env.clone()) } { porter_on(link, started, asks, lib_news, found, window, library, deck, keyring, bell) }
+            provide { std.sys.Env.Fixed(env.clone()) } { porter_on(link, started, asks, lib_news, found, window, library, deck, keyring, bell, ours) }
             let _ = porter_done.try_send(0)
         }
         let first: u8 = started.recv() catch { std.sync.ChannelClosed => 0 }
@@ -297,7 +305,7 @@ priv fn run_threads(
             let _ = deck.try_send(.Repeat(set.repeat))
             let _ = library.try_send(.Speak(set.lang))
             let a = fork {
-                deezer.library_on(library, lib_news, { => () })
+                deezer.library_on(library, lib_news, { => desk.Bell.ring(ours) })
                 let _ = done.try_send(0)
             }
             let b = fork {
@@ -309,13 +317,15 @@ priv fn run_threads(
                 let _ = done.try_send(0)
             }
             let d = fork {
-                keyring_on(keyring, found, window, bell)
+                keyring_on(keyring, found, window, bell, ours)
                 let _ = done.try_send(0)
             }
             let s = State.new(set)
             s.restore = load_queue()
+            if load_pages() is .Some(saved) { s.wake(saved) }
             code = window_loop(mut s, lines)
             let _ = asks.try_send(.Quit)
+            desk.Bell.ring(ours)
             let _ = deck.try_send(.Quit)
             let _ = keyring.try_send(.Stop)
             wants.close()

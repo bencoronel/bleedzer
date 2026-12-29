@@ -26,6 +26,25 @@ priv struct SongFile { id: str = "", title: str = "", artists: Vec<ArtistFile> =
 @derive(std.Json)
 priv struct ArtistFile { id: str = "", name: str = "", picture: str = "", fans: u64 = 0 }
 
+priv fn artist_file(a: model.Artist) -> ArtistFile { ArtistFile { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone(), fans: a.fans } }
+priv fn artist_of(a: ArtistFile) -> model.Artist { model.Artist { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone(), fans: a.fans } }
+
+priv fn song_file(t: model.Track) -> SongFile {
+    SongFile {
+        id: t.id.clone(), title: t.title.clone(), artists: [artist_file(a) for a in t.artists]
+        album_id: t.album_id.clone(), album: t.album.clone(), cover: t.cover.clone(), ms: t.ms, explicit: t.explicit
+        loved: t.loved, playable: t.playable, stream: t.stream.clone(), added: t.added.clone()
+    }
+}
+
+priv fn song_of(t: SongFile) -> model.Track {
+    model.Track {
+        id: t.id.clone(), title: t.title.clone(), artists: [artist_of(a) for a in t.artists]
+        album_id: t.album_id.clone(), album: t.album.clone(), cover: t.cover.clone(), ms: t.ms, explicit: t.explicit
+        loved: t.loved, playable: t.playable, stream: t.stream.clone(), added: t.added.clone()
+    }
+}
+
 priv fn queue_path() -> Option<str> needs { std.sys.Env } {
     if settings_dir() is .Some(dir) { .Some(std.path.join(dir, "queue.json")) } else { .None }
 }
@@ -43,13 +62,7 @@ pub fn save_queue(q: SavedQueue) needs { std.sys.Env, std.sys.Fs } fails { std.s
     if n > SAVED_TRACKS && q.at > SAVED_TRACKS / 2 { first = std.num.min(q.at - SAVED_TRACKS / 2, n - SAVED_TRACKS) }
     let songs: Vec<SongFile> = []
     for i in first..std.num.min(n, first + SAVED_TRACKS) {
-        let t = q.tracks[i].clone()
-        songs.push(SongFile {
-            id: t.id.clone(), title: t.title.clone(),
-            artists: [ArtistFile { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone(), fans: a.fans } for a in t.artists],
-            album_id: t.album_id.clone(), album: t.album.clone(), cover: t.cover.clone(), ms: t.ms, explicit: t.explicit,
-            loved: t.loved, playable: t.playable, stream: t.stream.clone(), added: t.added.clone(),
-        })
+        songs.push(song_file(q.tracks[i]))
     }
     // Without its end, the list cannot go on where it was: it ends with what is kept.
     let total: u64 = if first + songs.len() < n { q.got } else { q.total }
@@ -65,15 +78,7 @@ pub fn load_queue() -> Option<SavedQueue> needs { std.sys.Env, std.sys.Fs } {
         let bytes = std.sys.Fs.read_regular_bounded(path, SAVED_BYTES)?
         let f = std.json.decode<QueueFile>(bytes.to_str()?)?
         if f.at >= f.tracks.len() { return .None }
-        let tracks: Vec<model.Track> = []
-        for t in f.tracks {
-            tracks.push(model.Track {
-                id: t.id.clone(), title: t.title.clone(),
-                artists: [model.Artist { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone(), fans: a.fans } for a in t.artists],
-                album_id: t.album_id.clone(), album: t.album.clone(), cover: t.cover.clone(), ms: t.ms, explicit: t.explicit,
-                loved: t.loved, playable: t.playable, stream: t.stream.clone(), added: t.added.clone(),
-            })
-        }
+        let tracks = [song_of(t) for t in f.tracks]
         .Some(SavedQueue { tracks, at: f.at, from: if f.from == "" { .None } else { .Some(place_named(f.from)) }, total: f.total, got: f.got, ms: f.ms })
     } catch {
         std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None
