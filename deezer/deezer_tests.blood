@@ -38,6 +38,11 @@ test "a section of Deezer's own pages keeps what can be opened" {
     assert sh.cards[2].place == .Mix("flow:chill") && sh.cards[2].round
 }
 
+test "a playlist's card counts in the language of the app, not of the account" {
+    let sh = section(value("{\"items\":[{\"type\":\"playlist\",\"title\":\"100% Metallica\",\"subtitle\":\"40 şarkı - 148 931 takipçi\",\"target\":\"/playlist/12\",\"data\":{\"NB_SONG\":40,\"NB_FAN\":148931}},{\"type\":\"playlist\",\"subtitle\":\"1 şarkı\",\"target\":\"/playlist/13\",\"data\":{\"NB_SONG\":1,\"NB_FAN\":0}}]}"), .Es)
+    assert sh.cards[0].sub == "40 canciones • 148.931 fans" && sh.cards[1].sub == "1 canción"
+}
+
 test "an episode plays from its own address, only over https" {
     let e = episode(value("{\"EPISODE_ID\":\"5\",\"EPISODE_TITLE\":\"Uno\",\"SHOW_NAME\":\"Voces\",\"DURATION\":\"61\",\"EPISODE_DIRECT_STREAM_URL\":\"https://x.test/a.mp3\",\"EPISODE_PUBLISHED_TIMESTAMP\":\"2026-12-23 06:00:00\"}"))
     assert e.id == "e5" && e.by() == "Voces" && e.ms == 61000 && e.added == "23/12/2026" && e.playable
@@ -197,6 +202,11 @@ priv fn signed_in(replies: std.sync.Channel<net.Response>, seen: std.sync.Channe
     let home = s.page(.Home, 0)?
     assert home.shelves[0].cards[0].place == .Mix("smart:daily-1") && home.shelves[0].cards[0].cover != ""
     assert home.shelves[0].cards[1].place == .Mix("live:16260")
+
+    // Deezer's own name for the favorites is in the language of the account.
+    results(replies, "{\"sections\":[{\"title\":\"Para ti\",\"items\":[{\"type\":\"playlist\",\"id\":\"9\",\"title\":\"Sevdiğin şarkılar\",\"target\":\"/playlist/9\"}]}]}")
+    let named = s.page(.Home, 0)?
+    assert named.shelves[0].cards[0].place == .Loved && named.shelves[0].cards[0].title == "Favorite songs"
 
     results(replies, "{\"DATA\":{\"TITLE\":\"daily 1\",\"COVER\":{\"MD5\":\"ab12\",\"TYPE\":\"cover\"}},\"SONGS\":{\"data\":[{\"SNG_ID\":7},{\"SNG_ID\":8}]}}")
     let daily = s.page(.Mix("smart:daily-1"), 0)?
@@ -633,13 +643,13 @@ priv fn account_set(replies: std.sync.Channel<net.Response>, seen: std.sync.Chan
     let s = Session.open("abc")
     results(replies, "{\"checkForm\":\"tok\",\"COUNTRY\":\"MX\",\"SETTING_LANG\":\"en\",\"USER\":{\"USER_ID\":5,\"RECOMMENDATION_COUNTRY\":\"ES\",\"SETTING\":{\"global\":{\"language\":\"es\",\"social\":false}},\"EXPLICIT_CONTENT_LEVEL\":\"explicit_hide\",\"EXPLICIT_CONTENT_LEVELS_AVAILABLE\":[\"explicit_display\",\"explicit_hide\"],\"OPTINS\":{\"channel\":[{\"name\":\"optin_mail\",\"label\":\"Email\"}],\"group\":[{\"name\":\"music\",\"label\":\"Música\"}],\"optin\":[{\"name\":\"new\",\"label\":\"Novedades\",\"group\":\"music\",\"channel\":{\"optin_mail\":true,\"optin_push\":false},\"channels_requiring_validation\":[\"optin_mail\"]}]}}}")
     results(replies, "{\"USER_DATA\":{\"BLOG_NAME\":\"Ana\",\"BIRTHDAY\":\"1990-5-3\",\"SEX\":\"F\"},\"LANGUAGES\":[{\"code\":\"es\",\"label\":\"Español\"}]}")
-    results(replies, "{\"COUNTRIES\":[{\"code\":\"ES\",\"label\":\"España\"}]}")
+    results(replies, "{\"COUNTRIES\":[{\"code\":\"ES\",\"label\":\"İspanya\"}]}")
     results(replies, "{\"USER_DEVICE_SERIALS\":{\"data\":[{\"USER_DEVICE_SERIAL_ID\":\"77\",\"NAME\":\"Pixel\",\"DEVICE_OS\":\"Android\",\"DATE\":\"2025-03-02 10:00:00\"}]},\"MAX_NB_DEVICES\":5}")
     // The page asks who the person is before anything else.
     s.own = model.Own {}
     let own = s.own_account()?
     assert own.name == "Ana" && own.born == "03/05/1990" && own.sex == "F" && own.lang == "es" && own.country == "ES" && own.hidden && !own.kid && !own.explicit_locked
-    assert own.langs[0].name == "Español" && own.countries.len() == 1 && own.explicit == "explicit_hide" && own.levels.len() == 2 && s.country == "MX"
+    assert own.langs[0].name == "Español" && own.countries == [model.Choice { code: "ES", name: "Spain" }] && own.explicit == "explicit_hide" && own.levels.len() == 2 && s.country == "MX"
     assert own.devices == [model.Device { id: "77", name: "Pixel - Android", added: "02/03/2025" }] && own.most_devices == 5
     let o = own.optins[0].clone()
     assert o.by == [("optin_mail", true), ("optin_push", false)] && o.confirm == ["optin_mail"] && own.groups[0].name == "Música"
@@ -874,4 +884,90 @@ test "a sign-in without network is told apart from a refused one, and goes again
         let .Ok(sent) = seen.try_recv() else { assert false; return }
         assert sent.headers[1] == ("Cookie", "arl=s3cret; ")
     }
+}
+
+test "a page that is looked at goes before the reads that can wait, and nothing else moves" {
+    let line: std.VecDeque<model.Ask> = std.VecDeque.new()
+    line.push_back(.Open { place: .Albums, from: 0 })
+    line.push_back(.Notices)
+    line.push_back(.Look(.Home))
+    assert next_of(mut line) is .Some(.Look(_))
+    assert next_of(mut line) is .Some(.Open { .. })
+    line.push_back(.SignInAgain)
+    line.push_back(.Look(.Home))
+    assert next_of(mut line) is .Some(.Notices)
+    assert next_of(mut line) is .Some(.SignInAgain)
+}
+
+priv fn moves(replies: std.sync.Channel<net.Response>, seen: std.sync.Channel<net.Request>) needs { net.Http } fails { Failed } {
+    let list = "{\"data\":[{\"SNG_ID\":\"1\"},{\"SNG_ID\":2},{\"SNG_ID\":\"3\"}],\"total\":3}"
+    let s = Session.open("abc")
+    hello(replies, "5")
+    results(replies, list)
+    results(replies, "true")
+    s.move_song("9", "1", "3")?
+    assert sent_body(seen, "playlist.updateOrder") == "{\"playlist_id\":\"9\",\"position\":\"0\",\"order\":[\"2\",\"3\",\"1\"]}"
+    results(replies, list)
+    results(replies, "true")
+    s.move_song("9", "3", "")?
+    assert std.text.ends_with(sent_body(seen, "playlist.updateOrder"), "\"order\":[\"3\",\"1\",\"2\"]}")
+    // Nothing is written over a list that is not the one on screen, or did not come whole.
+    results(replies, list)
+    assert (try s.move_song("9", "1", "7")).is_err()
+    results(replies, list)
+    assert (try s.move_song("9", "7", "1")).is_err()
+    results(replies, "{\"data\":[{\"SNG_ID\":\"1\"},{\"SNG_ID\":2}],\"total\":3}")
+    assert (try s.move_song("9", "1", "2")).is_err()
+    while seen.try_recv() is .Ok(r) { assert !std.text.contains(r.url, "updateOrder") }
+}
+
+test "a song is moved within the whole playlist, as Deezer has it" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    provide { net.Http.Fake(replies, seen, 7) } {
+        assert (try moves(replies, seen)).is_ok()
+    }
+}
+
+priv fn artist_first(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) needs { net.Http } {
+    hello(replies, "5")
+    results(replies, "{\"data\":[]}")
+    results(replies, "{\"DATA\":{\"ART_ID\":\"27\",\"ART_NAME\":\"Ana\"},\"ALBUMS\":{\"data\":[{\"ALB_ID\":\"1\"}]}}")
+    results(replies, "{\"data\":[{\"ALB_ID\":\"1\",\"ROLE_ID\":0,\"ARTISTS_ALBUMS_IS_OFFICIAL\":true},{\"ALB_ID\":\"2\",\"ROLE_ID\":0,\"ARTISTS_ALBUMS_IS_OFFICIAL\":true},{\"ALB_ID\":\"3\",\"ROLE_ID\":5,\"ARTISTS_ALBUMS_IS_OFFICIAL\":true}]}")
+    let _ = inbox.try_send(.SignIn("abc"))
+    let _ = inbox.try_send(.Look(.Artist("27")))
+    let _ = inbox.try_send(.Records("27"))
+    inbox.close()
+    library_on(inbox, news, { => () })
+}
+
+test "an artist's page does not wait for all their records" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    let inbox = std.sync.Channel.new<model.Ask>(0)
+    let news = std.sync.Channel.new<model.News>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    defer std.sync.Channel.release(move inbox)
+    defer std.sync.Channel.close_drain(move news) { move _n => () }
+    provide { net.Http.Fake(replies, seen, 7) } {
+        artist_first(replies, inbox, news)
+    }
+    assert news.try_recv() is .Ok(.SignedIn(_))
+    let .Ok(.Here(page)) = news.try_recv() else { assert false; return }
+    assert page.shelves.len() == 1 && page.shelves[0].albums.len() == 1
+    let .Ok(.Records { artist, albums }) = news.try_recv() else { assert false; return }
+    assert artist == "27" && albums.len() == 2 && albums[1].id == "2"
+}
+
+test "the records of an artist the person has left are not asked for" {
+    let line: std.VecDeque<model.Ask> = std.VecDeque.new()
+    line.push_back(.Records("27"))
+    line.push_back(.Notices)
+    line.push_back(.Look(.Home))
+    assert next_of(mut line) is .Some(.Look(_))
+    assert next_of(mut line) is .Some(.Notices)
+    assert line.is_empty()
 }

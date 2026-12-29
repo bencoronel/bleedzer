@@ -125,8 +125,8 @@ priv fn Session.radio(mut s: Session, id: str) -> model.Track needs { net.Http }
     t
 }
 
-/// Every record of an artist's own; pageArtist gives only the first ones.
-priv fn Session.discography(mut s: Session, id: str) -> Option<Vec<model.Album>> needs { net.Http } {
+/// Every record of an artist's own; pageArtist gives only the first ones, in the same order.
+fn Session.discography(mut s: Session, id: str) -> Option<Vec<model.Album>> needs { net.Http } {
     let got = try s.call("album.getDiscography", "{\"art_id\":${quoted(id)},\"discography_mode\":\"all\",\"nb\":500,\"start\":0,\"nb_songs\":0}")
     let .Ok(r) = got else { return .None }
     let own = [a.1.clone() for a in all(r, "data", { d => (num(d, "ROLE_ID") == 0 && flag(d, "ARTISTS_ALBUMS_IS_OFFICIAL"), album(d)) }) if a.0]
@@ -259,6 +259,29 @@ pub fn Session.notice_read(mut s: Session, id: str) needs { net.Http } fails { F
 
 /// All that `place` shows, its tracks from number `from` on.
 pub fn Session.page(mut s: Session, place: model.Place, from: u64) -> model.Page needs { net.Http } fails { Failed } {
+    let page = s.read_page(place, from)?
+    s.name_loved(mut page)
+    page
+}
+
+/// The favorite songs are a playlist too, which Deezer names in the language of the account: they go to their own page, under its name.
+priv fn Session.name_loved(s: Session, mut page: model.Page) {
+    if s.loved_list == "" { return }
+    let list: model.Place = .Playlist(s.loved_list.clone())
+    let name = s.lang.tr("Favorite songs")
+    if page.place == list { page.title = name.clone() }
+    for sh in mut page.shelves {
+        for c in mut sh.cards { if c.place == list { c.place = .Loved; c.title = name.clone() } }
+        let lists = std.mem.replace(mut sh.playlists, [])
+        for p in move lists {
+            if p.id == s.loved_list {
+                sh.cards.push(model.Card { place: .Loved, title: name.clone(), sub: p.owner.clone(), cover: p.cover.clone(), mine: true })
+            } else { sh.playlists.push(move p) }
+        }
+    }
+}
+
+priv fn Session.read_page(mut s: Session, place: model.Place, from: u64) -> model.Page needs { net.Http } fails { Failed } {
     s.ready()?
     s.hearts()
     let page = model.Page { place: place.clone() }
@@ -371,7 +394,7 @@ pub fn Session.page(mut s: Session, place: model.Place, from: u64) -> model.Page
             page.tracks = all(r, "TOP.data", { d => track(d) })
             page.total = page.tracks.len()
             let user = s.user.clone()
-            shelf(s.lang.tr("Discography"), mut page.shelves, s.discography(id) ?? all(r, "ALBUMS.data", { d => album(d) }), [], [])
+            shelf(s.lang.tr("Discography"), mut page.shelves, all(r, "ALBUMS.data", { d => album(d) }), [], [])
             shelf(s.lang.tr("Similar artists"), mut page.shelves, [], [], all(r, "RELATED_ARTISTS.data", { d => artist(d) }))
             shelf(s.lang.tr("Playlists"), mut page.shelves, [], all(r, "RELATED_PLAYLIST.data", { d => playlist(d, user) }), [])
         }
@@ -550,6 +573,21 @@ pub fn Session.add_to(mut s: Session, playlist: str, tracks: Vec<str>) -> bool n
 
 pub fn Session.remove_from(mut s: Session, playlist: str, tracks: Vec<str>) needs { net.Http } fails { Failed } {
     let _ = s.change("playlist.deleteSongs", "{\"playlist_id\":${quoted(playlist)},\"songs\":[${songs(tracks)}]}")?
+}
+
+/// Deezer takes the whole order at once, and the window may have only the start of it: it is read first.
+pub fn Session.move_song(mut s: Session, playlist: str, track: str, after: str) needs { net.Http } fails { Failed } {
+    let got = s.call("playlist.getSongs", "{\"playlist_id\":${quoted(playlist)},\"start\":0,\"nb\":10000}")?
+    let was = all(got, "data", { d => text(d, "SNG_ID") })
+    let ids = [id.clone() for id in was if id != track]
+    let to: Option<u64> = if after.is_empty() { .Some(0) } else { .None }
+    for i in 0..ids.len() { if ids[i] == after { to = .Some(i + 1) } }
+    let .Some(at) = to else { fail Failed { why: "The playlist has changed: try again" } }
+    if ids.len() == was.len() || num(got, "total") > was.len() { fail Failed { why: "The playlist has changed: try again" } }
+    let order = ids.slice(0, at)
+    order.push(track.clone())
+    for i in at..ids.len() { order.push(ids[i].clone()) }
+    let _ = s.change("playlist.updateOrder", "{\"playlist_id\":${quoted(playlist)},\"position\":\"0\",\"order\":[${std.text.join([quoted(id) for id in order], ",")}]}")?
 }
 
 pub fn Session.edit_playlist(mut s: Session, id: str, title: str, about: str, kind: u64) needs { net.Http } fails { Failed } {

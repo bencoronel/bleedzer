@@ -222,6 +222,12 @@ priv fn card(d: std.json.Value, lang: model.Lang) -> Option<model.Card> {
             c.explicit = a.explicit
         }
         if kind == "artist" && num(x, "NB_FAN") > 0 { c.sub = fans(num(x, "NB_FAN"), lang) }
+        // Deezer writes this one in the language of the account, whatever LANG asks for.
+        if kind == "playlist" && num(x, "NB_SONG") > 0 {
+            let n = num(x, "NB_SONG")
+            c.sub = if n == 1 { lang.tr("1 song") } else { lang.fill("{} songs", ["$n"]) }
+            if num(x, "NB_FAN") > 0 { c.sub.push(" • ${fans(num(x, "NB_FAN"), lang)}") }
+        }
         if kind == "show" { c.sub = "" }
         if c.cover == "" {
             if x.get_view("COVER") is .Some(p) { c.cover = image(text(p, "TYPE"), text(p, "MD5")) }

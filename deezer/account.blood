@@ -80,7 +80,10 @@ fn Session.own_account(mut s: Session) -> model.Own needs { net.Http } fails { F
         own.sex = text(u, "SEX")
     }
     own.langs = all(home, "LANGUAGES", { c => choice(c) })
+    let lang = s.lang
     own.countries = all(s.call("deezer.pageAccount", "{\"tab\":\"country_selector\"}")?, "COUNTRIES", { c => choice(c) })
+    for c in mut own.countries { c.name = lang.country(c.code) ?? c.name.clone() }
+    own.countries.sort_by { a, b => a.name.cmp(b.name) }
     let devices = s.call("deezer.pageAccount", "{\"tab\":\"devices\"}")?
     own.devices = [d.clone() for d in all(devices, "USER_DEVICE_SERIALS.data", { d => device(d) }) if d.id != ""]
     own.most_devices = num(devices, "MAX_NB_DEVICES")

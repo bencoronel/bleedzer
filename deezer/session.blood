@@ -79,7 +79,8 @@ priv fn Session.post(s: Session, method: str, body: str, extra: str = "") -> (st
     let res = exchange(net.Request {
         method: "POST"
         url: "$GATEWAY?method=$method&input=3&api_version=1.0&api_token=$token$extra"
-        headers: [("Content-Type", "application/json"), ("Cookie", cookie)]
+        // What Deezer is not told the language of, it writes in this one, unless the account has its own.
+        headers: [("Content-Type", "application/json"), ("Cookie", cookie), ("Accept-Language", s.lang.names().0)]
         body: std.text.into_bytes(body.clone()).into_vec()
     })?
     let root = answer(res)?

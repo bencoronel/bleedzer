@@ -13,6 +13,23 @@ priv fn has_newer(line: std.VecDeque<model.Ask>) -> bool {
     false
 }
 
+/// Reads that only fill in what is not on screen.
+priv fn can_wait(a: model.Ask) -> bool {
+    if a is .Open { place, from } { return from == 0 && (place == .Playlists || place == .Albums || place == .Artists || place == .Podcasts) }
+    a is .Notices || a is .Records(_)
+}
+
+/// The next to answer: a page that the person looks at goes before the reads that can wait.
+/// The records of the artist they were at are let go: that page asks again when they are back.
+priv fn next_of(mut line: std.VecDeque<model.Ask>) -> Option<model.Ask> {
+    let held: Vec<model.Ask> = []
+    while line.get(0) is .Some(a) && can_wait(a) { if line.pop_front() is .Some(x) { held.push(move x) } }
+    let look = if line.get(0) is .Some(a) { a is .Look(_) } else { false }
+    let first: Option<model.Ask> = if look { line.pop_front() } else { .None }
+    while !held.is_empty() { if (try held.pop()) is .Ok(x) { if !look || !(x is .Records(_)) { line.push_front(move x) } } }
+    if look { first } else { line.pop_front() }
+}
+
 /// Returns on `Quit` or when `inbox` is closed. A failure is told and the loop goes on.
 pub fn library_on(inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>, wake: () -> ()) needs { net.Http } {
     let s = Session.open("")
@@ -20,7 +37,7 @@ pub fn library_on(inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<mod
     loop {
         if line.is_empty() { line.push_back(inbox.recv() catch { std.sync.ChannelClosed => return }) }
         while inbox.try_recv() is .Ok(a) { line.push_back(move a) }
-        let .Some(ask) = line.pop_front() else { return }
+        let .Some(ask) = next_of(mut line) else { return }
         if ask is .Look(place) {
             // On a slow network the person may be several pages ahead by now, or gone.
             if has_newer(line) { continue }
@@ -72,6 +89,7 @@ priv fn serve(mut s: Session, move ask: model.Ask, news: std.sync.Channel<model.
                     tell(news, .More { place: at.clone(), from, tracks }, wake)
                 }
             }
+            .Records(id) => if s.discography(id) is .Some(albums) { tell(news, .Records { artist: id.clone(), albums }, wake) }
             .Words(track) => {
                 let words = s.words(track)?
                 tell(news, .Words { track: track.clone(), words }, wake)
@@ -103,6 +121,15 @@ priv fn serve(mut s: Session, move ask: model.Ask, news: std.sync.Channel<model.
                         if !e.signed_out { tell(news, .Here(s.page(.Playlist(playlist.clone()), 0)?), wake) }
                         fail Failed { why: e.why.clone(), with: e.with.clone(), signed_out: e.signed_out, code: e.code.clone() }
                     }
+                }
+            }
+            .MoveSong { playlist, track, after } => {
+                let done = try s.move_song(playlist, track, after)
+                tell(news, .Moved, wake)
+                if done is .Err(e) {
+                    // The window moved the row already: show the list as Deezer has it.
+                    if !e.signed_out { tell(news, .Here(s.page(.Playlist(playlist.clone()), 0)?), wake) }
+                    fail Failed { why: e.why.clone(), with: e.with.clone(), signed_out: e.signed_out, code: e.code.clone() }
                 }
             }
             .NewPlaylist { title, about, kind, tracks } => {
