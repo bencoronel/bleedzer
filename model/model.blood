@@ -137,6 +137,8 @@ pub enum Ask {
     CancelSignIn
     /// Load a place for the screen. One that has another behind it is not asked for: the person has left it.
     Look(Place)
+    /// Every record of the artist with this id: their page comes with the first ones only. Answered with `Records`; a failure is not told.
+    Records(str)
     /// Load a place, from track `from` on.
     Open { place: Place, from: u64 }
     Words(str)
@@ -145,6 +147,8 @@ pub enum Ask {
     Save { place: Place, on: bool }
     AddTo { playlist: str, tracks: Vec<str> }
     RemoveFrom { playlist: str, tracks: Vec<str> }
+    /// Puts a song of a playlist right after `after`, or first when that is empty. Answered with `Moved`, also when it fails.
+    MoveSong { playlist: str, track: str, after: str }
     /// `kind`: 0 anyone sees it, 1 only its owner, 2 others can add to it.
     /// It starts with `tracks`.
     NewPlaylist { title: str, about: str, kind: u64, tracks: Vec<str> = [] }
@@ -179,9 +183,14 @@ pub enum News {
     SignedOut { why: str }
     /// Deezer could not be reached to sign in; the `arl` may be good.
     Offline(str)
+    /// The keyring has no session to open.
+    Nobody
+    /// A song's move within its playlist was settled.
+    Moved
     Here(Page)
     /// More tracks for a page that is here already.
     More { place: Place, from: u64, tracks: Vec<Track> }
+    Records { artist: str, albums: Vec<Album> }
     Words { track: str, words: Lyrics }
     /// For the queue; no tracks when there are none left or it failed.
     Refilled { place: Place, from: u64, tracks: Vec<Track>, total: u64 }
@@ -233,6 +242,7 @@ pub enum ToPlayer {
     Even(bool)
     Jump { row: u64 }
     Quality(Quality)
+    Raise
     Quit
 }
 
@@ -249,6 +259,8 @@ pub enum Told {
     Trouble(str)
     /// The song `title` could not be played, and why; `with` goes in the hole of `why`.
     Broke { title: str, why: str, with: str }
+    /// The desktop asked to bring the window to the front.
+    Raise
 }
 
 /// The artists' names in one line.
