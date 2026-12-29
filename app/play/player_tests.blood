@@ -26,7 +26,7 @@ priv fn seen(out: Vec<PlayerEffect>) -> Vec<str> {
                 .Broke { title, .. } => v.push("broke $title"),
                 _ => {}
             },
-            .Notify { title, .. } => v.push("notify $title"),
+            .Notify(n) => v.push("notify ${n.title}"),
             .Heard(l) => v.push("heard ${l.track} ${l.secs} ${l.whole}"),
             .Prepare { track, .. } => v.push("prepare ${track.id}"),
             .Unprepare => v.push("unprepare"),
@@ -74,6 +74,16 @@ test "a song loads, starts, is announced once, and the next one follows its end"
     assert tick_at(mut p, 200000, true, 7000) == ["unload"]
     assert !p.playing().on
     assert hand(mut p, .Toggle) == ["play", "load 1 4"]
+}
+
+test "a song is announced with its artists, its album and its cover" {
+    let t = model.Track { id: "1", title: "Song", artists: [model.Artist { id: "a", name: "Ana" }, model.Artist { id: "b", name: "Bo" }], album: "LP", cover: "https://x.test/c.jpg" }
+    let n = note_of(t)
+    assert n.title == "Song" && n.text == "Ana, Bo\nLP" && n.cover == "https://x.test/c.jpg"
+    t.album = "Song"
+    assert note_of(t).text == "Ana, Bo"
+    t.artists = []
+    assert note_of(t).text == ""
 }
 
 test "controls act while a song loads, and a skip makes the old load stale" {

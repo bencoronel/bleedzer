@@ -1,0 +1,16 @@
+/// The notifications of what plays, on a thread of their own: the cover may have to be fetched first.
+namespace bleedzer
+
+pub struct Note { pub title: str, pub text: str, pub cover: str = "" }
+
+/// Serves `notes` until it is closed. A song that was skipped before its cover came is not announced.
+pub fn notes_on(notes: std.sync.Channel<Note>) needs { net.Http, desk.Dbus, std.sys.Env, std.sys.Fs } {
+    let dir = if std.sys.cache_dir() is .Some(cache) { covers_in(cache) } else { "" }
+    loop {
+        let note = notes.recv() catch { std.sync.ChannelClosed => return }
+        if notes.len() > 0 { continue }
+        let art = if dir.is_empty() { "" } else { cover_file(note.cover, dir) ?? "" }
+        if notes.len() > 0 { continue }
+        desk.notify(note.title, note.text, art)
+    }
+}

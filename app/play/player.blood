@@ -40,7 +40,7 @@ pub enum PlayerEffect {
     /// The gain, curve applied.
     Gain(f32)
     Tell(model.Told)
-    Notify { title: str, text: str }
+    Notify(Note)
     /// A play of a whole song, not its preview, has ended.
     Heard(deezer.Listen)
 }
@@ -102,6 +102,9 @@ pub struct Player {
 }
 
 pub fn Player.new(seed: u64, notifications: bool) -> Player { Player { q: Queue.new(seed), notifications } }
+
+/// Whether it sounds or is about to.
+pub fn Player.busy(p: Player) -> bool { p.on || p.loading }
 
 /// What the loader's answers must carry to count.
 pub fn Player.gen(p: Player) -> u64 { p.gen }
@@ -271,6 +274,7 @@ pub fn Player.command(mut p: Player, move msg: model.ToPlayer, mut out: Vec<Play
             p.tell_queue(mut out)
         }
         .Quality(quality) => p.quality = quality,
+        .Raise => out.push(.Tell(.Raise)),
         .Quit => {}
     }
     p.tell(mut out)
@@ -291,10 +295,17 @@ pub fn Player.opened(mut p: Player, gen: u64, size: Option<u64>, preview: bool, 
     if p.q.current() is .Some(t) {
         if p.notifications && p.on && t.id != p.notified {
             p.notified = t.id.clone()
-            out.push(.Notify { title: t.title.clone(), text: t.by() })
+            out.push(.Notify(note_of(t)))
         }
     }
     p.tell(mut out)
+}
+
+/// The song, who sings it, and the album below unless it is a single named after it.
+priv fn note_of(t: model.Track) -> Note {
+    let lines: Vec<str> = [t.by()]
+    if t.album != t.title { lines.push(t.album.clone()) }
+    Note { title: t.title.clone(), text: std.text.join([l.clone() for l in lines if !l.is_empty()], "\n"), cover: t.cover.clone() }
 }
 
 /// The loader has all of the song of `gen`.

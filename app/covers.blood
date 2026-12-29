@@ -3,6 +3,8 @@ namespace bleedzer
 
 priv const MAX_BYTES: u64 = 4 * 1024 * 1024
 priv const MAX_PIXELS: u64 = 4 * 1024 * 1024
+/// How much the pictures on disk may take.
+priv const DISK_BYTES: u64 = 200 * 1024 * 1024
 
 /// The same Deezer picture at `px` pixels square; any other address as it is.
 pub fn sized(url: str, px: u64) -> str {
@@ -58,12 +60,19 @@ priv fn fetch(url: str, px: u64, dir: str) -> Option<Vec<u8>> needs { net.Http, 
         if got.status != 200 || got.body.len() > MAX_BYTES { return .None }
         let out = shrink(got.body, px)
         if out.is_some() {
-            // shortcut: the disk cache is never trimmed; add a size limit if it grows past a few hundred MB.
             // A cover that cannot be kept is fetched again next time.
             let _ = keep(dir, file, got.body)
         }
         out
     } catch { net.Failed => .None }
+}
+
+/// Where the picture of `url` is on disk, big enough for a notification; fetched if it was not there.
+pub fn cover_file(url: str, dir: str) -> Option<str> needs { net.Http, std.sys.Fs } {
+    if fetch(url, CARD, dir).is_none() { return .None }
+    let file = std.path.join(dir, cache_name(sized(url, CARD)))
+    // It may have come and not fitted on the disk.
+    if std.sys.Fs.exists(file) catch { std.sys.IoError => false } { .Some(file) } else { .None }
 }
 
 /// Cuts the corners off a square picture. They are cut in the picture itself: the window cuts to a
@@ -119,14 +128,39 @@ pub fn tint_of(rgba: Vec<u8>) -> ui.Color {
 priv fn light(c: u8) -> f32 { let x = c.to_f32() / 255.0; x * x }
 priv fn dark(x: f32) -> u8 { (std.num.min(x, 1.0).sqrt() * 255.0 + 0.5).to_u8() }
 
+/// Takes the oldest files out of `dir` until the rest are under `most` bytes.
+priv fn trim(dir: str, most: u64) needs { std.sys.Fs } {
+    // shortcut: oldest by when it was fetched, not by when it was last seen; touch the files on reading if much-seen covers keep coming again.
+    let all: Vec<(i64, u64, str)> = []
+    let sum: u64 = 0
+    for e in std.sys.Fs.list(dir) catch { std.sys.IoError => return } {
+        let path = std.path.join(dir, e.name)
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError => continue }
+        if st.kind != .File { continue }
+        sum += st.len
+        all.push((st.modified.ns, st.len, path))
+    }
+    if sum <= most { return }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    for f in all {
+        if sum <= most { return }
+        if (try std.sys.Fs.remove(f.2)).is_ok() { sum -= f.1 }
+    }
+}
+
+pub fn covers_in(cache: str) -> str { std.path.join(cache, "bleedzer/covers") }
+
 /// Serves `inbox` until it is closed, several pictures at a time, ringing `wake` after each one.
 pub fn cover_on(inbox: std.sync.Channel<Want>, painted: std.sync.Channel<Painted>, wake: () -> ()) needs { net.Http, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
     let .Some(cache) = std.sys.cache_dir() else { return }
-    let dir = std.path.join(cache, "bleedzer/covers")
+    let dir = covers_in(cache)
     // A thread that waits for the network inside curl keeps its processor: the other half is for the music and the rest.
     let hands = std.num.clamp(std.tasks.Tasks.width() / 2, 1, 8)
     scope {
-        let all = [fork { paint_on(inbox, painted, dir, wake) } for _ in 0..hands]
+        let all = [fork {
+            if i == 0 { trim(dir, DISK_BYTES) }
+            paint_on(inbox, painted, dir, wake)
+        } for i in 0..hands]
         for t in move all { t.join_ok() }
     }
 }
