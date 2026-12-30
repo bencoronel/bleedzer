@@ -7,6 +7,9 @@ pub shareable extern service Mpv {
     priv fn track(h: u64) -> u64 = "bs_track"
     priv fn push(h: u64, track: u64, bytes: [u8]) -> bool = "bs_push"
     priv fn finish(h: u64, track: u64) = "bs_finish"
+    priv fn append(h: u64, bytes: [u8]) = "bs_append"
+    priv fn unappend(h: u64) = "bs_unappend"
+    priv fn turn(h: u64) = "bs_turn"
     priv fn pause(h: u64, on: i32) = "bs_pause"
     priv fn seek(h: u64, ms: u64) = "bs_seek"
     priv fn volume(h: u64, v: f32) = "bs_volume"
@@ -25,6 +28,8 @@ pub struct State {
     pub total_ms: u64
     pub ended: bool
     pub failed: bool
+    /// It went on by itself to the track of `append`, which is the one that sounds now. Told once.
+    pub turned: bool = false
 }
 
 /// Plays one track at a time from bytes in memory. It belongs to one thread; another one that
@@ -46,6 +51,12 @@ pub fn Speaker.push(s: Speaker, bytes: [u8]) needs { Mpv } { let _ = s.feed().pu
 /// All the bytes are in.
 pub fn Speaker.finish(s: Speaker) needs { Mpv } { s.feed().finish() }
 
+/// A whole track, to sound right where the current one ends, with no silence between them. Only the last one counts.
+pub fn Speaker.append(s: Speaker, bytes: [u8]) needs { Mpv } { Mpv.append(s.h, bytes) }
+pub fn Speaker.unappend(s: Speaker) needs { Mpv } { Mpv.unappend(s.h) }
+/// Goes to the appended track now, unless it is there already.
+pub fn Speaker.turn(s: Speaker) needs { Mpv } { Mpv.turn(s.h) }
+
 /// Where the bytes of one track go, from any thread. It stays safe after the next `begin` or `close`.
 @derive(Copy)
 pub struct Feed { priv h: u64, priv track: u64 }
@@ -66,7 +77,7 @@ pub fn Speaker.state(s: Speaker) -> State needs { Mpv } {
     let total_ms: u64 = 0
     let flags: u32 = 0
     Mpv.state(s.h, mut at_ms, mut total_ms, mut flags)
-    State { at_ms, total_ms, ended: flags & 1 != 0, failed: flags & 2 != 0 }
+    State { at_ms, total_ms, ended: flags & 1 != 0, failed: flags & 2 != 0, turned: flags & 4 != 0 }
 }
 
 pub fn Speaker.close(move s: Speaker) needs { Mpv } {

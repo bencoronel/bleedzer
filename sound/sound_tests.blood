@@ -64,6 +64,83 @@ test "plays to the end, and can go back" {
     }
 }
 
+test "an appended track goes on where the first one ends, once that has sounded" {
+    provide { Mpv, std.tasks.PoolTasks } {
+        let s = Speaker.with_output("null")?
+        defer s.close()
+        start(s, wav(900))
+        let clip = wav(1200)
+        s.append(clip.view_of())
+        let before = until(s) { now => now.total_ms == 900 }?
+        assert !before.turned
+        let from: u64 = std.perf.now_ns()
+        let there = until(s) { now => now.turned || now.ended || now.failed }?
+        // Not when mpv has read the first one to its end, some tenths before.
+        assert there.turned && !there.ended && there.total_ms == 1200 && std.perf.now_ns() - from > 700_000_000
+        assert !s.state().turned
+        let end = until(s) { now => now.ended || now.failed }?
+        assert end.ended && !end.failed && end.total_ms == 1200
+    }
+}
+
+test "an appended track can be let go, or gone to at once" {
+    provide { Mpv, std.tasks.PoolTasks } {
+        let s = Speaker.with_output("null")?
+        defer s.close()
+        let clip = wav(5000)
+        start(s, wav(500))
+        s.append(clip.view_of())
+        s.unappend()
+        let end = until(s) { now => now.ended || now.turned || now.failed }?
+        assert end.ended && !end.turned && end.total_ms == 500
+        start(s, wav(60000))
+        s.append(clip.view_of())
+        s.turn()
+        let there = until(s) { now => now.at_ms > 100 || now.ended }?
+        assert there.total_ms == 5000 && !there.turned && !there.ended
+        // Added after the end, it goes on too.
+        start(s, wav(300))
+        let _ = until(s) { now => now.ended }?
+        s.append(clip.view_of())
+        let late = until(s) { now => now.turned || now.failed }?
+        assert late.turned && late.total_ms == 5000
+        let _ = until(s) { now => now.at_ms > 200 }?
+    }
+}
+
+test "an appended track can take over from the same place, playing or paused" {
+    provide { Mpv, std.tasks.PoolTasks } {
+        let s = Speaker.with_output("null")?
+        defer s.close()
+        for paused in [false, true] {
+            s.play()
+            start(s, wav(9000))
+            s.seek(3000)
+            let _ = until(s) { now => now.at_ms > 3100 }?
+            if paused { s.pause() }
+            let clip = wav(8000)
+            s.append(clip.view_of())
+            s.turn()
+            s.seek(4000)
+            // Never the place of the old one, nor the beginning.
+            let there = until(s) { now => now.at_ms < 4000 || now.total_ms == 8000 }?
+            assert there.at_ms >= 4000 && !there.turned && !there.failed
+            settle(200)
+            let after = s.state()
+            if paused {
+                // What was about to sound of the old one is still held by the output, and counts as before it.
+                assert after.at_ms > 3500 && after.at_ms <= 4000
+                settle(200)
+                assert s.state().at_ms == after.at_ms
+                s.play()
+                let _ = until(s) { now => now.at_ms > 4200 && now.at_ms < 7000 }?
+            } else {
+                assert after.at_ms > 4000 && after.at_ms < 7000
+            }
+        }
+    }
+}
+
 test "seeks, also before it has loaded, and pauses" {
     provide { Mpv, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
