@@ -97,6 +97,7 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
     }
     let painted: Vec<Painted> = []
     let kept: Vec<str> = []
+    let hearts = HeartsKept { left: s.unsent.hearts.len() }
     // 0 until the scale is first set: the remembered size already counts with it.
     let zoom: f32 = 0.0
     let tray: Option<desk.Tray> = try desk.Tray.open()
@@ -186,6 +187,7 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
             s.say(if done { "Link copied" } else { "The link could not be copied" })
             changed = true
         }
+        s.keep_hearts(mut hearts)
         if carry_out(mut s, lines) { changed = true }
         for p in std.mem.replace(mut painted, []) {
             if s.miss(p) { continue }

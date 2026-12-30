@@ -265,6 +265,12 @@ pub fn run_with_threads() -> u8 needs { ui.WindowHost, desk.Bell, desk.System, d
     code
 }
 
+/// What the library's thread says when it ends; the others say 0.
+priv const LIBRARY_DONE: u8 = 1
+/// How long the closed app waits for the library, and for the rest, in nanoseconds.
+priv const LIBRARY_WAIT: u64 = 10_000_000_000
+priv const REST_WAIT: u64 = 2_000_000_000
+
 priv fn run_threads(
     lines: Lines,
     asks: std.sync.Channel<model.Ask>,
@@ -306,7 +312,7 @@ priv fn run_threads(
             let _ = library.try_send(.Speak(set.lang))
             let a = fork {
                 deezer.library_on(library, lib_news, { => desk.Bell.ring(ours) })
-                let _ = done.try_send(0)
+                let _ = done.try_send(LIBRARY_DONE)
             }
             let b = fork {
                 provide { std.sys.Env.Fixed(env.clone()) } { play_on(deck, told, { => desk.Bell.ring(bell) }, notifications) }
@@ -322,23 +328,33 @@ priv fn run_threads(
             }
             let s = State.new(set)
             s.restore = load_queue()
+            s.unsent = load_hearts()
             if load_pages() is .Some(saved) { s.wake(saved) }
             code = window_loop(mut s, lines)
+            // Now, in case the rest is cut short, and again with what Deezer answers meanwhile.
+            s.keep_unsent(window, lib_news)
             let _ = asks.try_send(.Quit)
             desk.Bell.ring(ours)
             let _ = deck.try_send(.Quit)
             let _ = keyring.try_send(.Stop)
             wants.close()
             // The porter gives `deezer://` back, which takes a few calls to xdg-mime.
-            if porter_done.recv_timeout(15_000_000_000) is .Err(_) { std.sys.Process.exit(code) }
-            let until: u64 = std.perf.now_ns() + 2_000_000_000
+            if porter_done.recv_timeout(15_000_000_000) is .Err(_) { s.keep_unsent(window, lib_news); std.sys.Process.exit(code) }
+            let since: u64 = std.perf.now_ns()
+            // The library may still have changes to send.
+            let wait = LIBRARY_WAIT
             for _ in 0..4 {
-                let now: u64 = std.perf.now_ns()
-                if done.recv_timeout(if now < until { until - now } else { 0 }) is .Err(_) {
-                    // Settings are saved; what is left is only waiting for the network or the keyring.
-                    std.sys.Process.exit(code)
+                let gone = std.perf.now_ns() - since
+                match done.recv_timeout(if gone < wait { wait - gone } else { 0 }) {
+                    .Ok(who) => if who == LIBRARY_DONE { wait = REST_WAIT }
+                    .Err(_) => {
+                        // Settings are saved; what is left is only waiting for the network or the keyring.
+                        s.keep_unsent(window, lib_news)
+                        std.sys.Process.exit(code)
+                    }
                 }
             }
+            s.keep_unsent(window, lib_news)
             a.join_ok()
             b.join_ok()
             c.join_ok()

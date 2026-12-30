@@ -1,0 +1,107 @@
+namespace bleedzer
+
+priv fn loves(s: State) -> Vec<(str, bool)> {
+    let got: Vec<(str, bool)> = []
+    for o in s.out { if o is .Ask(.Love { track, on }) { got.push((track.clone(), on)) } }
+    got
+}
+
+test "the hearts not sent come back in order, and none leaves no file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        assert load_hearts() == Unsent {}
+        let u = Unsent { account: "1", hearts: [("7", true), ("7", false), ("9", true)] }
+        save_hearts(u)?
+        assert load_hearts() == u
+        save_hearts(Unsent { account: "1" })?
+        assert !std.sys.Fs.exists("/cfg/bleedzer/hearts.json")?
+        std.sys.Fs.write_atomic("/cfg/bleedzer/hearts.json", "{\"hearts\": [")?
+        assert load_hearts() == Unsent {}
+    }
+}
+
+test "a heart is kept until Deezer answers to it" {
+    let s = State.new(Settings {})
+    s.hear(.SignedIn(pretend_account()))
+    for on_ in [true, false, true] { on(mut s, .Love { track: "7", on: on_ }, mut ui.Cmds.new()) }
+    on(mut s, .Love { track: "9", on: true }, mut ui.Cmds.new())
+    s.hear(.LoveSent { track: "7", on: true })
+    assert s.unsent.hearts == [("7", false), ("7", true), ("9", true)]
+    s.hear(.LoveSent { track: "7", on: false })
+    s.hear(.Loved { track: "9", on: false })
+    assert s.unsent.hearts == [("7", true)] && !(s.hearts.get("9") ?? true)
+    // The session ran out: they wait for the next sign-in.
+    s.hear(.SignedOut { why: "Your session has expired" })
+    s.out = []
+    s.hear(.SignedIn(pretend_account()))
+    assert loves(s) == [("7", true)] && (s.hearts.get("7") ?? false)
+}
+
+test "what was not sent is sent when the same person is back, before the page is read" {
+    let left = Unsent { account: pretend_account().id, hearts: [("7", true), ("9", false)] }
+    let s = State.new(Settings {})
+    s.unsent = left.clone()
+    s.hear(.Offline("no network"))
+    assert s.unsent == left && loves(s).is_empty()
+    s.hear(.SignedIn(pretend_account()))
+    assert loves(s) == left.hearts && s.unsent == left && (s.hearts.get("7") ?? false) && !(s.hearts.get("9") ?? true)
+    let (heart, look): (u64, u64) = (0, 0)
+    for i in 0..s.out.len() {
+        if s.out[i] is .Ask(.Love { .. }) { heart = i }
+        if s.out[i] is .Ask(.Look(_)) { look = i }
+    }
+    assert heart < look
+    let other = State.new(Settings {})
+    other.unsent = left.clone()
+    other.hear(.SignedIn(model.Account { id: "2", name: "Bo" }))
+    assert loves(other).is_empty() && other.unsent.hearts.is_empty()
+}
+
+test "a heart given while the session opens is sent once, after those of the last run" {
+    let s = State.new(Settings {})
+    s.unsent = Unsent { account: pretend_account().id, hearts: [("7", true)] }
+    s.wake(SavedPages { account: pretend_account(), pages: [pretend_page(.Home)] })
+    on(mut s, .Love { track: "7", on: false }, mut ui.Cmds.new())
+    s.hear(.SignedIn(pretend_account()))
+    assert loves(s) == [("7", true), ("7", false)] && !(s.hearts.get("7") ?? true)
+}
+
+test "what Deezer answers after the window is closed is not kept" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        let window = std.sync.Channel.new<model.News>(0)
+        let late = std.sync.Channel.new<model.News>(0)
+        defer std.sync.Channel.close_drain(move window) { move _n => () }
+        defer std.sync.Channel.close_drain(move late) { move _n => () }
+        let s = State {}
+        s.unsent = Unsent { account: "1", hearts: [("7", true), ("8", true), ("9", true)] }
+        let _ = window.try_send(.LoveSent { track: "7", on: true })
+        let _ = late.try_send(.Done("Saved"))
+        let _ = late.try_send(.Loved { track: "8", on: false })
+        s.keep_unsent(window, late)
+        assert load_hearts() == Unsent { account: "1", hearts: [("9", true)] }
+    }
+}
+
+test "the hearts are written with each new one and once none is left, not for every answer" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        let s = State.new(Settings {})
+        s.hear(.SignedIn(pretend_account()))
+        let kept = HeartsKept {}
+        on(mut s, .LoveAll { tracks: ["x1", "x2"], on: true }, mut ui.Cmds.new())
+        s.keep_hearts(mut kept)
+        assert load_hearts().hearts == [("x1", true), ("x2", true)]
+        s.hear(.LoveSent { track: "x1", on: true })
+        s.keep_hearts(mut kept)
+        assert load_hearts().hearts.len() == 2
+        // As many as were written, but not the same.
+        on(mut s, .Love { track: "x3", on: true }, mut ui.Cmds.new())
+        s.keep_hearts(mut kept)
+        assert load_hearts().hearts == [("x2", true), ("x3", true)]
+        s.hear(.LoveSent { track: "x2", on: true })
+        s.hear(.LoveSent { track: "x3", on: true })
+        s.keep_hearts(mut kept)
+        assert load_hearts() == Unsent {}
+    }
+}

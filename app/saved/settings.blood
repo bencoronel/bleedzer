@@ -11,7 +11,7 @@ pub struct Settings {
     pub shuffle: bool = false
     pub repeat: model.Repeat = .Off
     pub page: model.Place = .Home
-    pub notifications: bool = true
+    pub notifications: bool = false
     pub folded: bool = false
     pub pins: Vec<model.Card> = []
     /// The volume to this power is the gain; 1 is linear.
@@ -24,6 +24,8 @@ pub struct Settings {
     pub flow_pinned: bool = true
     pub shut_quick: bool = false
     pub shut_lists: bool = false
+    pub side_wide: f32 = SIDEBAR_W
+    pub queue_open: bool = false
 }
 
 // The file's own shape, so that model needs no JSON derives.
@@ -38,7 +40,7 @@ priv struct SettingsFile {
     shuffle: bool = false
     repeat: str = "off"
     page: str = "home"
-    notifications: bool = true
+    notifications: bool = false
     folded: bool = false
     pins: Vec<PinFile> = []
     volume_curve: u64 = 1
@@ -51,6 +53,8 @@ priv struct SettingsFile {
     flow_pinned: bool = true
     shut_quick: bool = false
     shut_lists: bool = false
+    side_width: f32 = SIDEBAR_W
+    queue_open: bool = false
 }
 
 @derive(std.Json)
@@ -98,7 +102,7 @@ pub fn Settings.save(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std.
         pins: [PinFile { place: place_name(c.place), title: c.title.clone(), sub: c.sub.clone(), cover: c.cover.clone(), round: c.round } for c in s.pins],
         volume_curve: s.curve, close_to_tray: s.close_to_tray, start_in_tray: s.start_in_tray,
         color: s.tone.names().0, light: s.light, lang: s.lang.names().0,
-        flow_pinned: s.flow_pinned, shut_quick: s.shut_quick, shut_lists: s.shut_lists,
+        flow_pinned: s.flow_pinned, shut_quick: s.shut_quick, shut_lists: s.shut_lists, side_width: s.side_wide, queue_open: s.queue_open,
     }
     std.sys.Fs.write_atomic(std.path.join(dir, "settings.json"), std.json.encode(file))?
 }
@@ -119,7 +123,7 @@ priv fn parse_settings(text: str, system: model.Lang) -> Settings fails { std.js
         pins: [model.Card { place: place_named(p.place), title: p.title.clone(), sub: p.sub.clone(), cover: p.cover.clone(), round: p.round } for p in f.pins],
         curve: std.num.clamp(f.volume_curve, 1, CURVE_MAX), close_to_tray: f.close_to_tray, start_in_tray: f.start_in_tray,
         tone: tone_named(f.color), light: f.light, lang: if f.lang.is_empty() { system } else { model.lang_named(f.lang) },
-        flow_pinned: f.flow_pinned, shut_quick: f.shut_quick, shut_lists: f.shut_lists,
+        flow_pinned: f.flow_pinned, shut_quick: f.shut_quick, shut_lists: f.shut_lists, side_wide: within(f.side_width, SIDE_MIN, SIDE_MAX), queue_open: f.queue_open,
     }
 }
 

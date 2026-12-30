@@ -6,9 +6,9 @@ test "settings come back as they were saved" {
     provide { std.sys.MemFs, std.sys.Env.Test } {
         with_config("/cfg")
         assert Settings.load().volume == 1.0
-        Settings { volume: 0.5, quality: .Mp3_320, zoom: 1.5, shuffle: true, repeat: .One, page: .Search("a:b"), notifications: false, folded: true, curve: 2, close_to_tray: true, tone: .Orchid, light: true, lang: .Es, flow_pinned: false, shut_lists: true, pins: [model.Card { place: .Channel("channels/x:y"), title: "X" }] }.save()?
+        Settings { volume: 0.5, quality: .Mp3_320, zoom: 1.5, shuffle: true, repeat: .One, page: .Search("a:b"), notifications: true, folded: true, curve: 2, close_to_tray: true, tone: .Orchid, light: true, lang: .Es, flow_pinned: false, shut_lists: true, pins: [model.Card { place: .Channel("channels/x:y"), title: "X" }] }.save()?
         let s = Settings.load()
-        assert s.volume == 0.5 && s.zoom == 1.5 && s.shuffle && !s.notifications
+        assert s.volume == 0.5 && s.zoom == 1.5 && s.shuffle && s.notifications
         assert s.quality == .Mp3_320 && s.repeat == .One && s.page == .Search("a:b")
         assert s.folded && s.curve == 2 && s.close_to_tray && !s.start_in_tray && s.pins[0].place == .Channel("channels/x:y")
         assert s.tone == .Orchid && s.light && s.lang == .Es && !s.flow_pinned && s.shut_lists && !s.shut_quick
@@ -36,7 +36,7 @@ test "a broken file means the defaults, and wild numbers are pulled in" {
         assert Settings.load().volume == 1.0
         std.sys.Fs.write_atomic("/cfg/bleedzer/settings.json", "{\"volume\": 7, \"zoom\": 0, \"page\": \"album:12\", \"curve\": 4}")?
         let s = Settings.load()
-        assert s.volume == 1.0 && s.zoom == ZOOM_MIN && s.curve == 1 && s.page == .Album("12") && s.notifications
+        assert s.volume == 1.0 && s.zoom == ZOOM_MIN && s.curve == 1 && s.page == .Album("12") && !s.notifications
     }
 }
 
