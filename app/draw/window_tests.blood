@@ -1,0 +1,704 @@
+namespace bleedzer.render
+
+priv fn window_send(mut s: bleedzer.State, move m: bleedzer.Msg) { bleedzer.on(mut s, move m, mut ui.Cmds.new()) }
+
+priv fn window_open(s: bleedzer.State) -> ui.Scene<bleedzer.Msg> {
+    let w = ui.Scene.open<bleedzer.Msg>(2048, s.width, s.height)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
+    w
+}
+
+priv fn window_step(s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>) {
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
+}
+
+priv fn window_key(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, k: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    w.input_with(mut s, .Key { key: k, mods }, bleedzer.draw, { mut a, move m, move cmds =>
+        bleedzer.on(mut a, move m, mut cmds)
+        cmds
+    })
+    window_step(s, mut w)
+}
+
+/// Pointer there, press and release.
+priv fn window_click(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, x: f32, y: f32, serial: u64, button: ui.Button = .Left, mods: ui.Mods = ui.Mods {}) {
+    let sh = ui.FakeShell {}
+    mouse(mut s, mut w, mut sh, .Move { x, y }, 0, .Left, mods, serial * 1000)
+    mouse(mut s, mut w, mut sh, .Down { x, y }, serial, button, mods, serial * 1000 + 10)
+    mouse(mut s, mut w, mut sh, .Up { x, y }, serial, button, mods, serial * 1000 + 50)
+    window_step(s, mut w)
+}
+
+priv fn window_queue_list() -> ui.Id { ui.key("root").child("all").child("top").child("queue").child("rows").child("list") }
+
+test "a queue row clicked takes the keys: Delete is its, not the picked songs'" {
+    let s = scene("playlist")
+    s.queue_open = true
+    let w = window_open(s)
+    window_send(mut s, .PickRow { row: 1, more: false, range: false })
+    window_step(s, mut w)
+    let row = s.next_row() + 1
+    let .Some(r) = w.rect_of(window_queue_list().index(row + 1)) else { assert false; return }
+    window_click(mut s, mut w, r.x + 60.0, r.y + 20.0, 1)
+    assert w.focused() == window_queue_list().index(row + 1)
+    s.out = []
+    window_key(mut s, mut w, .Delete)
+    assert s.out.any({ o => o is .Deck(.Drop { .. }) }) && !s.out.any({ o => o is .Ask(.RemoveFrom { .. }) })
+}
+
+priv fn window_drag(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, from: ui.Rect, x: f32, y: f32, serial: u64) {
+    let sh = ui.FakeShell {}
+    let (a, b) = (from.x + 6.0, from.y + 6.0)
+    mouse(mut s, mut w, mut sh, .Move { x: a, y: b }, 0, .Left, ui.Mods {}, serial * 1000)
+    mouse(mut s, mut w, mut sh, .Down { x: a, y: b }, serial, .Left, ui.Mods {}, serial * 1000 + 10)
+    mouse(mut s, mut w, mut sh, .Move { x: a, y: b + 40.0 }, serial, .Left, ui.Mods {}, serial * 1000 + 100)
+    mouse(mut s, mut w, mut sh, .Move { x, y }, serial, .Left, ui.Mods {}, serial * 1000 + 200)
+    mouse(mut s, mut w, mut sh, .Up { x, y }, serial, .Left, ui.Mods {}, serial * 1000 + 300)
+    window_step(s, mut w)
+}
+
+priv fn window_loved(s: bleedzer.State) -> u64 {
+    let n: u64 = 0
+    for o in s.out { if o is .Ask(.Love { .. }) { n += 1 } }
+    n
+}
+
+test "the buttons of a song on a page of shelves open the menu of that song" {
+    for name in ["artist", "search"] {
+        let s = scene(name)
+        let w = window_open(s)
+        let sh = ui.FakeShell {}
+        let row = bleedzer.page_row_id(s, 1)
+        let .Some(t) = w.rect_of(row.child("t")) else { assert false; return }
+        let want = if s.page is .Some(p) { p.tracks[1].id.clone() } else { "" }
+        for key in ["sing", "love", "dots"] {
+            s.over = .Nothing
+            s.picked = []
+            window_step(s, mut w)
+            mouse(mut s, mut w, mut sh, .Move { x: t.x + 6.0, y: t.y + 6.0 }, 0, .Left, ui.Mods {}, 10)
+            window_step(s, mut w)
+            let .Some(d) = w.rect_of(row.child("acts").child(key)) else { assert false; return }
+            window_click(mut s, mut w, d.x + 9.0, d.y + 9.0, 2, .Right)
+            assert if s.over is .Song { track, .. } { track.id == want } else { false }
+        }
+    }
+}
+
+test "a place with nothing to offer opens no menu, and a menu that runs out of lines closes" {
+    let s = scene("home")
+    let w = window_open(s)
+    window_click(mut s, mut w, 60.0, bleedzer.LOGO_H + 10.0, 1, .Right)
+    assert s.over is .Nothing
+    window_key(mut s, mut w, .Char { ch: 'q' })
+    assert s.queue_open
+    let guest = scene("guest")
+    window_send(mut guest, .Over(.Card { card: model.Card { place: .Home, title: "Home" }, x: 1.0, y: 1.0 }))
+    assert guest.over is .Nothing
+    let s = scene("playlist")
+    window_send(mut s, .PickRow { row: 5, more: false, range: false })
+    window_send(mut s, .PickRow { row: 6, more: true, range: false })
+    window_send(mut s, .Over(.Picked { x: 500.0, y: 300.0 }))
+    let .Some(p) = s.page else { assert false; return }
+    let page = p.clone()
+    page.tracks = page.tracks.slice(0, 2)
+    page.total = 2
+    s.hear(.Here(page))
+    assert s.picked.is_empty() && s.over is .Nothing
+}
+
+test "the menu of a row of the queue closes when another song takes its place" {
+    let s = scene("queue")
+    window_send(mut s, .Over(.Queued { row: 5, x: 900.0, y: 300.0 }))
+    s.told(.Queue { tracks: s.queue.clone(), at: s.queue_at })
+    assert s.over is .Queued { row: 5, .. }
+    let other = s.queue.clone()
+    let _ = other.remove(3) catch { std.NotFound => return }
+    s.told(.Queue { tracks: other, at: s.queue_at })
+    assert s.over is .Nothing
+}
+
+test "hearts taken from the picked songs come back with Undo, and only those that were there" {
+    let s = scene("loved")
+    let w = window_open(s)
+    let .Some(p) = s.page else { assert false; return }
+    let ids: Vec<str> = [p.tracks[i].id.clone() for i in 0..3]
+    let had: u64 = 0
+    for i in 0..3 { if p.tracks[i].loved { had += 1 } }
+    assert had > 0 && had < 3
+    window_send(mut s, .LoveAll { tracks: ids.clone(), on: true })
+    assert window_loved(s) == 3 - had
+    s.out = []
+    window_send(mut s, .LoveAll { tracks: ids.clone(), on: false })
+    assert window_loved(s) == 3 && s.undo_told && !s.toast.is_empty()
+    answer_all(mut s)
+    window_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert window_loved(s) == 3 && s.hearts.lookup(ids[0]) == .Some(true)
+    s.out = []
+    window_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert s.out.is_empty()
+}
+
+test "songs removed from a playlist come back after leaving it, and only once" {
+    let s = scene("playlist")
+    let ids = ids_of(s)
+    let w = window_open(s)
+    window_send(mut s, .PickRow { row: 1, more: false, range: false })
+    window_send(mut s, .PickRow { row: 3, more: false, range: true })
+    window_send(mut s, .DropPicked)
+    assert s.picked.is_empty() && ids_of(s).len() == ids.len() - 3
+    answer_all(mut s)
+    window_send(mut s, .Nav(.Home))
+    answer_all(mut s)
+    window_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert s.out.any({ o => if o is .Ask(.AddTo { tracks, .. }) { tracks.len() == 3 } else { false } })
+    s.out = []
+    window_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+    assert s.out.is_empty()
+}
+
+test "a cleared queue can be put back until something else is added to it" {
+    for added in [false, true] {
+        let s = scene("queue")
+        let n = s.queue.len()
+        window_send(mut s, .ClearQueue)
+        answer_all(mut s)
+        assert s.queue.len() == 1
+        if added {
+            window_send(mut s, .Enqueue(bleedzer.pretend_page(.Album("2")).tracks[0].clone()))
+            answer_all(mut s)
+            s.told(.Queue { tracks: s.queue.clone(), at: s.queue_at })
+        }
+        window_send(mut s, .Undo)
+        answer_all(mut s)
+        assert s.queue.len() == (if added { 2u64 } else { n })
+    }
+}
+
+test "songs dragged to the sidebar go to the playlist, to the favorites, or nowhere" {
+    for queue in [false, true] {
+        let s = scene("playlist")
+        s.queue_open = queue
+        s.queue_scroll = 0.0
+        s.height = 1400.0
+        let w = window_open(s)
+        let mine = ui.key("root").child("all").child("top").child("side").child("all").child("list").child("mine")
+        let from = if queue { window_queue_list().index(s.next_row() + 2).child("t") } else { row_id(0).child("t") }
+        let before = ids_of(s)
+        let title = if queue { s.queue[s.next_row() + 1].id.clone() } else { before[0].clone() }
+        let own: u64 = 0
+        let other: u64 = 0
+        for i in 0..s.mine.len() { if s.mine[i].mine { own = i } else { other = i } }
+        for (key, serial) in [("p$own", 1u64), ("p$other", 2u64), ("loved2", 3u64)] {
+            s.out = []
+            let (.Some(r), .Some(to)) = (w.rect_of(from), w.rect_of(mine.child(key))) else { assert false; return }
+            window_drag(mut s, mut w, r, to.x + 30.0, to.y + 20.0, serial)
+            assert s.drag.is_none()
+            assert !s.out.any({ o => o is .Deck(.Move { .. }) }) && ids_of(s) == before
+            let added = s.out.any({ o => if o is .Ask(.AddTo { playlist, tracks }) { playlist == s.mine[own].id && tracks.len() == 1 && tracks[0] == title } else { false } })
+            assert added == (serial == 1)
+            if serial == 2 { assert s.out.is_empty() }
+            if serial == 3 { assert s.hearts.lookup(title) != .Some(false) }
+        }
+    }
+}
+
+test "picked songs are dragged to the open queue" {
+    let s = scene("playlist")
+    s.queue_open = true
+    let w = window_open(s)
+    window_send(mut s, .PickRow { row: 0, more: false, range: false })
+    window_send(mut s, .PickRow { row: 2, more: true, range: false })
+    window_step(s, mut w)
+    s.out = []
+    let .Some(r) = w.rect_of(row_id(0).child("t")) else { assert false; return }
+    window_drag(mut s, mut w, r, s.width - 100.0, 400.0, 1)
+    assert s.out.any({ o => if o is .Deck(.AddAll { tracks, next: false }) { tracks.len() == 2 } else { false } })
+}
+
+test "Escape lets go of a dragged song even if the pointer goes on" {
+    let s = scene("playlist")
+    let ids = ids_of(s)
+    let w = window_open(s)
+    let sh = ui.FakeShell {}
+    let .Some(r) = w.rect_of(row_id(0).child("t")) else { assert false; return }
+    let (x, y) = (r.x + 6.0, r.y + 6.0)
+    mouse(mut s, mut w, mut sh, .Down { x, y }, 1, .Left, ui.Mods {}, 1000)
+    mouse(mut s, mut w, mut sh, .Move { x, y: y + 60.0 }, 1, .Left, ui.Mods {}, 1010)
+    assert s.drag.is_some()
+    window_key(mut s, mut w, .Escape)
+    mouse(mut s, mut w, mut sh, .Move { x, y: y + 112.0 }, 1, .Left, ui.Mods {}, 1020)
+    assert s.drag.is_none()
+    mouse(mut s, mut w, mut sh, .Up { x, y: y + 112.0 }, 1, .Left, ui.Mods {}, 1030)
+    assert ids_of(s) == ids
+    window_step(s, mut w)
+    let .Some(again) = w.rect_of(row_id(0).child("t")) else { assert false; return }
+    window_drag(mut s, mut w, again, x, y + 112.0, 2)
+    assert ids_of(s) != ids
+}
+
+test "Q and Ctrl+K from the lyrics go to what they cover" {
+    let s = scene("words")
+    let w = window_open(s)
+    window_key(mut s, mut w, .Char { ch: 'q' })
+    assert s.panel == .Closed && s.queue_open
+    window_send(mut s, .Show(.Words))
+    window_step(s, mut w)
+    window_key(mut s, mut w, .Char { ch: 'k' }, ui.Mods { cmd: true })
+    window_step(s, mut w)
+    assert s.panel == .Closed && w.focused() == bleedzer.search_id()
+}
+
+test "Delete and Enter do in an open menu what its lines say" {
+    for (key, gone) in [(ui.KeyIn.Delete, true), (ui.KeyIn.Enter, false)] {
+        let s = scene("playlist")
+        let ids = ids_of(s)
+        let w = window_open(s)
+        let .Some(r) = w.rect_of(row_id(2).child("t")) else { assert false; return }
+        window_click(mut s, mut w, r.x + 6.0, r.y + 6.0, 1, .Right)
+        assert s.over is .Song { .. }
+        window_step(s, mut w)
+        s.out = []
+        window_key(mut s, mut w, key)
+        assert s.over is .Nothing && ids_of(s).contains(ids[2]) == !gone && plays(s) == !gone
+    }
+}
+
+priv fn window_point(o: bleedzer.Over) -> (f32, f32) {
+    match o { .Song { x, y, .. } => (x, y), .Queued { x, y, .. } => (x, y), .PinMenu { x, y, .. } => (x, y), .ListMenu { x, y, .. } => (x, y), .Card { x, y, .. } => (x, y), _ => (0.0, 0.0) }
+}
+
+test "Shift+F10 opens the menu of what has the focus" {
+    let s = scene("playlist")
+    s.queue_open = true
+    let w = window_open(s)
+    let side = ui.key("root").child("all").child("top").child("side").child("all").child("list")
+    let ids = [row_id(1), window_queue_list().index(s.next_row() + 2), side.child("quick").child("q0"), side.child("mine").child("p0"), side.child("library").child("loved")]
+    for i in 0..ids.len() {
+        s.over = .Nothing
+        window_step(s, mut w)
+        w.input_with(mut s, .Focus { id: ids[i] }, bleedzer.draw, { mut a, move m, move cmds =>
+            bleedzer.on(mut a, move m, mut cmds)
+            cmds
+        })
+        window_step(s, mut w)
+        window_key(mut s, mut w, .F { n: 10 }, ui.Mods { shift: true })
+        let right = match s.over { .Song { .. } => i == 0, .Queued { .. } => i == 1, .PinMenu { .. } => i == 2, .ListMenu { .. } => i == 3, .Card { .. } => i == 4, _ => false }
+        assert right
+        // Beside it, and not in the middle of the window.
+        let .Some(r) = w.rect_of(ids[i]) else { assert false; return }
+        let (x, y) = window_point(s.over)
+        assert x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.h
+    }
+    let s = scene("albums")
+    let w = window_open(s)
+    let card = ui.key("root").child("all").child("top").child("main").child("body").child("list").index(1).child("card").index(0)
+    w.input_with(mut s, .Focus { id: card }, bleedzer.draw, { mut a, move m, move cmds =>
+        bleedzer.on(mut a, move m, mut cmds)
+        cmds
+    })
+    window_step(s, mut w)
+    window_key(mut s, mut w, .F { n: 10 }, ui.Mods { shift: true })
+    assert s.over is .Card { .. }
+}
+
+test "on a page of sections the menu opens beside a card though the pointer never moved, and the wheel still scrolls" {
+    let s = scene("home")
+    s.tall = 0.0
+    let w = window_open(s)
+    let found: Option<ui.Id> = .None
+    // The first thing under Tab that has a menu of its own.
+    for _ in 0u64..60 {
+        window_key(mut s, mut w, .Tab)
+        let id = w.focused()
+        let .Some(r) = w.rect_of(id) else { continue }
+        if r.x < s.side_w() || r.y < bleedzer.TOP_H || r.w < 100.0 || r.y > s.height - bleedzer.BAR_H { continue }
+        window_key(mut s, mut w, .F { n: 10 }, ui.Mods { shift: true })
+        if s.over is .Card { x, y, .. } {
+            assert x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.h
+            found = .Some(id)
+            break
+        }
+        s.over = .Nothing
+        window_step(s, mut w)
+    }
+    let .Some(id) = found else { assert false; return }
+    s.over = .Nothing
+    window_step(s, mut w)
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    assert s.tall == 0.0 && s.scroll == 0.0
+    for _ in 0u64..2 {
+        w.input_with(mut s, .Wheel { x: r.x + 20.0, y: r.y + 20.0, dx: 0.0, dy: 40.0 }, bleedzer.draw, { mut a, move m, move cmds =>
+            bleedzer.on(mut a, move m, mut cmds)
+            cmds
+        })
+        window_step(s, mut w)
+    }
+    assert s.tall > 0.0 && s.scroll == 80.0 && s.owed == 0.0
+}
+
+test "while one writes, the keys that change the page or the window do nothing" {
+    let ctrl = ui.Mods { cmd: true }
+    let alt = ui.Mods { opt: true }
+    let s = scene("playlist")
+    let w = window_open(s)
+    let keys: Vec<(ui.KeyIn, ui.Mods)> = [(.Char { ch: 'b' }, ctrl), (.Char { ch: 'n' }, ctrl), (.Char { ch: ',' }, ctrl), (.Left, alt), (.Right, alt)]
+    let (place, folded) = (s.place.clone(), s.folded)
+    window_key(mut s, mut w, .Char { ch: 'k' }, ctrl)
+    assert w.focused() == bleedzer.search_id()
+    for (k, m) in keys { window_key(mut s, mut w, k, m) }
+    assert s.place == place && s.folded == folded && s.over is .Nothing
+    // Out of it they work.
+    w.input_with(mut s, .Focus { id: row_id(1) }, bleedzer.draw, { mut a, move m, move cmds =>
+        bleedzer.on(mut a, move m, mut cmds)
+        cmds
+    })
+    window_step(s, mut w)
+    window_key(mut s, mut w, .Char { ch: 'b' }, ctrl)
+    assert s.folded != folded
+}
+
+test "the + of the player bar is named in Spanish" {
+    assert model.Lang.Es.tr("Add to a playlist") == "Añadir a una playlist"
+    assert model.Lang.Es.tr("Menu of the focused one") != "Menu of the focused one"
+}
+
+/// Right press there: a menu with lines opens, a press outside closes it, and the window answers again.
+priv fn window_asks(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, id: ui.Id, hover: ui.Id) {
+    let sh = ui.FakeShell {}
+    s.over = .Nothing
+    s.picked = if s.picked.len() > 1 { s.picked.clone() } else { [] }
+    window_step(s, mut w)
+    if w.rect_of(hover) is .Some(h) { mouse(mut s, mut w, mut sh, .Move { x: h.x + 6.0, y: h.y + 6.0 }, 0, .Left, ui.Mods {}, 10) }
+    window_step(s, mut w)
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    window_click(mut s, mut w, r.x + r.w.min(40.0) / 2.0, r.y + r.h.min(40.0) / 2.0, 3, .Right)
+    assert !(s.over is .Nothing) && !bleedzer.menu_lines(s).is_empty()
+    let .Some(box) = w.rect_of(ui.key("root").child("over").child("menus").child("main").child("sheet")) else { assert false; return }
+    let x: f32 = if box.x > 200.0 { box.x - 100.0 } else { box.x + box.w + 100.0 }
+    window_click(mut s, mut w, x, 100.0, 4)
+    assert s.over is .Nothing
+    let was = s.shut_lists
+    let open = s.queue_open
+    window_key(mut s, mut w, .Char { ch: 'q' })
+    assert s.queue_open != open && s.shut_lists == was
+    window_key(mut s, mut w, .Char { ch: 'q' })
+}
+
+test "the right button opens a menu all over the window" {
+    let root = ui.key("root").child("all")
+    let main = root.child("top").child("main")
+    let list = root.child("top").child("side").child("all").child("list")
+    let s = scene("playlist")
+    s.queue_open = true
+    s.queue_scroll = 0.0
+    let w = window_open(s)
+    let queued = window_queue_list().index(s.next_row() + 2)
+    window_asks(mut s, mut w, row_id(1).child("t"), row_id(1))
+    for key in ["sing", "love", "dots"] { window_asks(mut s, mut w, row_id(1).child("acts").child(key), row_id(1).child("t")) }
+    let head = main.child("body").child("list").child("head")
+    window_asks(mut s, mut w, head.child("hero").child("art"), head)
+    window_asks(mut s, mut w, list.child("quick").child("q0"), list)
+    window_asks(mut s, mut w, list.child("mine").child("p0"), list)
+    window_asks(mut s, mut w, list.child("mine").child("p0").child("dots"), list.child("mine").child("p0"))
+    window_asks(mut s, mut w, list.child("mine").child("loved2"), list)
+    window_asks(mut s, mut w, list.child("library").child("loved"), list)
+    window_asks(mut s, mut w, queued.child("t"), queued)
+    window_asks(mut s, mut w, queued.child("end").child("x").child("drop"), queued.child("t"))
+    window_asks(mut s, mut w, root.child("top").child("queue").child("now"), list)
+    window_asks(mut s, mut w, root.child("bar").child("now").child("t"), list)
+    window_asks(mut s, mut w, root.child("bar").child("now").child("dots"), list)
+    window_send(mut s, .PickRow { row: 0, more: false, range: false })
+    window_send(mut s, .PickRow { row: 1, more: true, range: false })
+    window_step(s, mut w)
+    window_asks(mut s, mut w, row_id(1).child("t"), row_id(1))
+    assert s.picked.len() == 2
+    window_asks(mut s, mut w, ui.key("root").child("picked").child("in").child("none"), list)
+}
+
+test "the right button on a card and its buttons opens its menu" {
+    let s = scene("albums")
+    let w = window_open(s)
+    let card = ui.key("root").child("all").child("top").child("main").child("body").child("list").index(1).child("card").index(0)
+    window_asks(mut s, mut w, card, card)
+    for key in ["play", "save", "dots"] { window_asks(mut s, mut w, card.child("art").child("acts").child(key), card) }
+}
+
+/// What a line of a menu can change.
+priv fn window_print(s: bleedzer.State) -> str {
+    let over = if s.over is .Nothing { 0u64 } else if s.over is .NewList { 1 } else if s.over is .DeleteList { .. } { 2 } else { 3 }
+    "${s.out.len()} ${s.copy.len()} ${over} ${s.toast} ${s.pins.len()} ${s.flow_pinned} ${s.panel == .Closed} ${s.gather.is_some()} ${s.visits} ${s.shuffle_here} ${s.play_here.is_some()}"
+}
+
+/// The menu number `k` of a screen, open.
+priv fn window_menu(k: u64) -> bleedzer.State {
+    let names = ["playlist", "loved", "playlist", "album", "playlist", "artist", "show", "show", "loved", "playlist", "home", "home", "home", "home", "home", "home", "home", "queue", "queue", "home", "guest", "guest", "guest"]
+    let s = scene(names[k])
+    let page = if s.page is .Some(p) { p.clone() } else { model.Page { place: .Home } }
+    let mine = [p.clone() for p in s.mine if p.mine]
+    let theirs = [p.clone() for p in s.mine if !p.mine]
+    let at: f32 = 300.0
+    if k == 8 || k == 9 {
+        window_send(mut s, .PickRow { row: 0, more: false, range: false })
+        window_send(mut s, .PickRow { row: 1, more: true, range: false })
+    }
+    let over: bleedzer.Over = match k {
+        0 | 1 | 7 | 20 => .Song { track: page.tracks[2].clone(), x: at, y: at }
+        2 | 3 | 4 | 5 | 6 | 22 => .PageMenu { x: at, y: at }
+        8 | 9 => .Picked { x: at, y: at }
+        10 => .ListMenu { id: mine[0].id.clone(), name: mine[0].title.clone(), mine: true, x: at, y: at }
+        11 => .ListMenu { id: theirs[0].id.clone(), name: theirs[0].title.clone(), mine: false, x: at, y: at }
+        12 => .Card { card: model.Card { place: .Album("1"), title: "An album" }, x: at, y: at }
+        13 => .Card { card: model.Card { place: .Artist("2"), title: "A band", round: true }, x: at, y: at }
+        14 => .Card { card: model.Card { place: .Show("1"), title: "A podcast" }, x: at, y: at }
+        15 => .Card { card: model.Card { place: .Loved, title: "Favorite songs" }, x: at, y: at }
+        16 => .PinMenu { place: .Flow, x: at, y: at }
+        17 => .Queued { row: 5, x: at, y: at }
+        18 => .Queued { row: s.queue_at, x: at, y: at }
+        19 => .Card { card: model.Card { place: .Playlist(mine[0].id.clone()), title: mine[0].title.clone(), mine: true }, x: at, y: at }
+        _ => .Card { card: model.Card { place: .Album("1"), title: "An album" }, x: at, y: at }
+    }
+    window_send(mut s, .Over(over))
+    s.out = []
+    s.toast = ""
+    s
+}
+
+test "every line of every menu does something, and the menu closes" {
+    for k in 0..23 {
+        let lines = bleedzer.menu_lines(window_menu(k))
+        assert !lines.is_empty()
+        for i in 0..lines.len() {
+            if lines[i].gap || lines[i].off { continue }
+            let s = window_menu(k)
+            if lines[i].more.is_some() {
+                window_send(mut s, .MenuPick { line: i, sub: false })
+                let more = bleedzer.sub_lines(s)
+                assert !more.is_empty()
+                for j in 0..more.len() {
+                    if more[j].gap { continue }
+                    let t = window_menu(k)
+                    window_send(mut t, .MenuPick { line: i, sub: false })
+                    let before = window_print(t)
+                    window_send(mut t, .MenuPick { line: j, sub: true })
+                    assert window_print(t) != before && bleedzer.menu_lines(t).is_empty()
+                    assert frame(t) > 0
+                }
+                continue
+            }
+            let before = window_print(s)
+            window_send(mut s, .MenuPick { line: i, sub: false })
+            assert window_print(s) != before && bleedzer.menu_lines(s).is_empty()
+            answer_all(mut s)
+            assert frame(s) > 0
+        }
+    }
+}
+
+test "the pick is let go on another page, order, filter or tab" {
+    for (name, move_on) in [("loved", bleedzer.Msg.Nav(.Home)), ("loved", .Sort(.Artist)), ("loved", .Filter("a")), ("artist", .Tab(1)), ("loved", .Retry)] {
+        let s = scene(name)
+        window_send(mut s, .PickRow { row: 0, more: false, range: false })
+        assert !s.picked.is_empty()
+        window_send(mut s, move_on.clone())
+        assert s.picked.is_empty()
+    }
+}
+
+test "the sizes of the window's parts and the page come back in the next run" {
+    let s = scene("album")
+    window_send(mut s, .SideEdge { x: 300.0, held: false })
+    window_send(mut s, .ShowQueue)
+    let next = bleedzer.State.new(s.settings())
+    assert next.side_wide == 300.0 && next.queue_open && !next.folded && next.place == .Album("1")
+    window_send(mut s, .Fold)
+    let next = bleedzer.State.new(s.settings())
+    assert next.folded && next.side_wide == 300.0
+}
+
+priv fn window_keys() -> Vec<(ui.KeyIn, ui.Mods)> {
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    let plain: Vec<(ui.KeyIn, ui.Mods)> = [(.Space, none), (.Left, none), (.Right, none), (.Left, ctrl), (.Right, ctrl), (.Char { ch: 'm' }, none), (.Char { ch: 's' }, none), (.Char { ch: 'r' }, none), (.Char { ch: 'l' }, none), (.Char { ch: 'q' }, none), (.Char { ch: '?' }, none)]
+    plain
+}
+
+priv fn window_did(s: bleedzer.State) -> str {
+    "${s.out.len()} ${s.panel == .Closed} ${s.queue_open} ${s.folded} ${s.zoom} ${s.over is .Nothing} ${s.playing.volume} ${s.back.len()} ${s.ahead.len()} ${s.picked.len()}"
+}
+
+test "every key of the shortcuts window works with the focus on nothing or on a clicked row" {
+    let ctrl = ui.Mods { cmd: true }
+    let chords: Vec<(ui.KeyIn, ui.Mods)> = [(.Up, ctrl), (.Down, ctrl), (.Char { ch: 'a' }, ctrl), (.Char { ch: 'b' }, ctrl), (.Char { ch: 'n' }, ctrl), (.Char { ch: ',' }, ctrl), (.Char { ch: '=' }, ctrl), (.Char { ch: '-' }, ctrl), (.Left, ui.Mods { opt: true })]
+    for k in window_keys() { chords.push(k) }
+    for clicked in [false, true] {
+        for i in 0..chords.len() {
+            let s = scene("playlist")
+            window_send(mut s, .Nav(.Home))
+            window_send(mut s, .Nav(.Playlist("0")))
+            answer_all(mut s)
+            let w = window_open(s)
+            if clicked {
+                let .Some(r) = w.rect_of(row_id(1).child("t")) else { assert false; return }
+                window_click(mut s, mut w, r.x + 6.0, r.y + 6.0, 1)
+                assert w.focused() == row_id(1)
+            }
+            s.out = []
+            s.playing.volume = 0.5
+            let before = window_did(s)
+            window_key(mut s, mut w, chords[i].0, chords[i].1)
+            assert window_did(s) != before
+        }
+    }
+}
+
+test "the single keys and those of the lists do nothing while the search field is typed in" {
+    let ctrl = ui.Mods { cmd: true }
+    let keys = window_keys()
+    for k in [(ui.KeyIn.Char { ch: 'a' }, ctrl), (.Char { ch: 'z' }, ctrl), (.Delete, ui.Mods {}), (.Char { ch: '/' }, ui.Mods {})] { keys.push(k) }
+    for i in 0..keys.len() {
+        let s = scene("playlist")
+        window_send(mut s, .PickRow { row: 1, more: false, range: false })
+        window_send(mut s, .Love { track: "1000", on: false })
+        s.out = []
+        press(mut s, keys[i].0, keys[i].1, .Some(bleedzer.search_id()))
+        assert s.out.is_empty() && s.panel == .Closed && !s.queue_open && s.over is .Nothing && s.picked.len() == 1
+    }
+}
+
+test "Escape takes one thing at a time, and Back and Forward follow" {
+    let s = scene("playlist")
+    window_send(mut s, .Nav(.Loved))
+    answer_all(mut s)
+    let w = window_open(s)
+    window_send(mut s, .PickRow { row: 1, more: false, range: false })
+    let .Some(p) = s.page else { assert false; return }
+    window_send(mut s, .Over(.Song { track: p.tracks[1].clone(), x: 300.0, y: 300.0 }))
+    window_send(mut s, .MenuStep(1))
+    s.menu.at = .None
+    for i in 0..bleedzer.menu_lines(s).len() { if bleedzer.menu_lines(s)[i].more.is_some() { s.menu.at = .Some(i) } }
+    window_send(mut s, .MenuSide(true))
+    window_step(s, mut w)
+    window_key(mut s, mut w, .Escape)
+    assert !s.menu.open && s.over is .Song { .. }
+    window_key(mut s, mut w, .Escape)
+    assert s.over is .Nothing && s.picked.len() == 1
+    window_send(mut s, .Show(.Words))
+    window_step(s, mut w)
+    window_key(mut s, mut w, .Escape)
+    assert s.panel == .Closed && s.picked.len() == 1
+    window_key(mut s, mut w, .Escape)
+    assert s.picked.is_empty() && s.place == .Loved
+    window_key(mut s, mut w, .Escape)
+    assert s.place == .Playlist("0")
+    window_key(mut s, mut w, .Right, ui.Mods { opt: true })
+    assert s.place == .Loved
+}
+
+test "a song still finds the playlist with the sidebar folded, wide or scrolled, and the column names pinned" {
+    for (folded, wide, side, page) in [(true, 236.0f32, 0.0f32, 0.0f32), (false, 360.0, 0.0, 0.0), (false, 190.0, 9000.0, 0.0), (false, 236.0, 0.0, 600.0)] {
+        let s = scene("playlist")
+        s.folded = folded
+        s.side_wide = wide
+        s.side_scroll = side
+        s.scroll = page
+        s.height = if side > 0.0 { 700.0 } else { 1400.0 }
+        if page > 0.0 { s.height = 820.0 }
+        let w = window_open(s)
+        let list = ui.key("root").child("all").child("top").child("side").child("all").child("list")
+        let own: u64 = 0
+        for i in 0..std.num.min(s.mine.len(), 3) { if s.mine[i].mine { own = i } }
+        if page > 0.0 { assert s.pinned_columns(std.num.min(s.scroll, s.max_scroll())) }
+        let row: u64 = if page > 0.0 { 12 } else { 0 }
+        let (.Some(r), .Some(to)) = (w.rect_of(row_id(row).child("t")), w.rect_of(list.child("mine").child("p$own"))) else { assert false; return }
+        s.out = []
+        window_drag(mut s, mut w, r, to.x + to.w / 2.0, to.y + 20.0, 1)
+        assert s.out.any({ o => if o is .Ask(.AddTo { playlist, tracks }) { playlist == s.mine[own].id && tracks.len() == 1 } else { false } })
+    }
+}
+
+test "after the menu of a queued song closes, Delete is for that song and not for those picked in the page" {
+    for playing in [false, true] {
+        let s = scene("playlist")
+        s.queue_open = true
+        let w = window_open(s)
+        window_send(mut s, .PickRow { row: 1, more: false, range: false })
+        window_step(s, mut w)
+        let id = if playing { bleedzer.now_id() } else { bleedzer.grip_id(s.next_row() + 1) }
+        let .Some(r) = w.rect_of(id) else { assert false; return }
+        window_click(mut s, mut w, r.x + 60.0, r.y + 20.0, 1, .Right)
+        assert s.over is .Queued { .. }
+        window_key(mut s, mut w, .Escape)
+        assert s.over is .Nothing && w.focused() == id && s.picked == [1]
+        s.out = []
+        window_key(mut s, mut w, .Delete)
+        assert !s.out.any({ o => o is .Ask(.RemoveFrom { .. }) }) && s.picked == [1]
+        assert s.out.any({ o => o is .Deck(.Drop { .. }) }) == !playing
+    }
+}
+
+test "the space bar presses the button Tab went to, and otherwise plays and pauses" {
+    let s = scene("home")
+    let w = window_open(s)
+    let bar = ui.key("root").child("all").child("bar")
+    let queue = bar.child("tools").child("queue")
+    let .Some(r) = w.rect_of(queue) else { assert false; return }
+    // Pressed with the pointer it keeps the focus, but not the space bar.
+    window_click(mut s, mut w, r.x + 10.0, r.y + 10.0, 1)
+    assert s.queue_open && w.focused() == queue
+    s.out = []
+    window_key(mut s, mut w, .Space)
+    assert s.queue_open && s.out.any({ o => o is .Deck(.Toggle) })
+    let sh = ui.FakeShell {}
+    mouse(mut s, mut w, mut sh, .Move { x: 600.0, y: 300.0 }, 0, .Left, ui.Mods {}, 5000)
+    window_step(s, mut w)
+    window_key(mut s, mut w, .Tab, ui.Mods { shift: true })
+    window_key(mut s, mut w, .Tab)
+    assert w.focused() == queue && s.look.tabbed == .Some(queue)
+    s.out = []
+    window_key(mut s, mut w, .Space)
+    assert !s.queue_open && !s.out.any({ o => o is .Deck(.Toggle) })
+    window_key(mut s, mut w, .Tab)
+    assert s.look.tabbed != .Some(queue)
+}
+
+test "Flow and its moods stop and go on by the button that started them, and other mixes start again" {
+    let s = scene("home")
+    let song = bleedzer.pretend_page(.Loved).tracks[0].clone()
+    for (place, stops) in [(model.Place.Flow, true), (.Mix("flow:chill"), true), (.Mix("track:1"), false)] {
+        s.out = []
+        window_send(mut s, .PlayPlace(place.clone()))
+        assert s.out.any({ o => o is .Ask(.Open { .. }) })
+        s.play_here = .None
+        s.told(.Now(model.Playing { track: .Some(song.clone()), on: true, from: .Some(place.clone()) }))
+        s.out = []
+        window_send(mut s, .PlayPlace(place.clone()))
+        assert s.out.any({ o => o is .Deck(.Toggle) }) == stops && s.out.any({ o => o is .Ask(.Open { .. }) }) == !stops
+        s.play_here = .None
+    }
+}
+
+test "the tabs of an artist stay on one line, inside the page, and each can be reached however narrow it is" {
+    for (width, queue) in [(1280.0f32, false), (960.0f32, true), (860.0f32, true)] {
+        let s = scene("artist")
+        s.look.lang = .Es
+        s.width = width
+        s.queue_open = queue
+        let names = ui.key("root").child("all").child("top").child("main").child("shelves").child("list").child("all").child("tabs").child("names")
+        let .Some(p) = s.page else { assert false; return }
+        let n = bleedzer.tabs_of(s.look, p).len()
+        assert n == 5
+        for here in 0..n {
+            s.tab = here
+            let w = window_open(s)
+            for i in 0..n {
+                // The open one and those beside it are always there.
+                let near = i + 1 >= here && i <= here + 1
+                let .Some(r) = w.rect_of(names.index(i)) else { assert !near; continue }
+                let .Some(t) = w.rect_of(names.index(i).child("t")) else { assert false; return }
+                assert t.h < 22.0 && r.x >= s.side_w() + bleedzer.PAD - 1.0 && r.x + r.w <= s.side_w() + s.content_w() - bleedzer.PAD + 1.0
+            }
+        }
+    }
+}

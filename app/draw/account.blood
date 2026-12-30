@@ -19,7 +19,7 @@ priv fn settings_page(s: State, mut v: ui.View<Msg>) {
     let parts = parts_of(s)
     let part = parts[std.num.min(s.tab, parts.len() - 1)].clone()
     sections(s, mut v, "account") { mut v =>
-        v.col("top", ui.Box { h: .Fixed { pt: 104.0 }, justify: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v => headline(mut v, s.look, "t", s.look.tr("Settings")) }
+        v.col("top", ui.Box { h: .Fixed { pt: PHEAD_H }, justify: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v => page_head(s, mut v, s.look.tr("Settings")) }
         tab_bar(s, [s.look.tr(p) for p in parts], mut v)
         v.col("in", ui.Box { max_w: FORM_W, gap: 16.0, pad: ui.Insets { left: PAD, top: 8.0, right: PAD, bottom: 32.0 } }) { mut v =>
             if part == "App" { app_settings(s, mut v); return }
@@ -38,16 +38,20 @@ priv fn settings_page(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// Wider when it also has to say what the plan leaves out.
+priv fn quality_w(s: State) -> f32 { if s.in_plan(.Flac) { FIELD_W } else { FIELD_W + 80.0 } }
+
 priv fn app_settings(s: State, mut v: ui.View<Msg>) {
     panel_box(mut v, s.look, "sound", s.look.tr("Sound")) { mut v =>
-        setting(mut v, s.look, "quality", s.look.tr("Quality"), s.look.tr("As far as your plan allows, from the next song")) { mut v =>
-            select(s, mut v, s.look.tr("Quality"), .Quality, FIELD_W)
+        setting(mut v, s.look, "quality", s.look.tr("Quality"), "") { mut v =>
+            select(s, mut v, s.look.tr("Quality"), .Quality, quality_w(s))
         }
         setting(mut v, s.look, "curve", s.look.tr("Volume curve"), s.look.tr("A higher exponent gives finer control at low volume")) { mut v =>
             select(s, mut v, s.look.tr("Volume curve"), .Curve, if s.curve_own { FIELD_W - 72.0 } else { FIELD_W })
             if s.curve_own {
                 let box = field_style(mut v, s.look, s.curve_text.is_empty())
                 v.field("n", "1-99", s.curve_text, ui.FieldSpec { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 36.0 }, style: box }) { move t => .CurveTyped(t) }
+                typing(mut v)
             }
         }
         setting(mut v, s.look, "even", s.look.tr("Even out the volume"), s.look.tr("Every song sounds about as loud as the rest")) { mut v => toggle(mut v, s.look, s.look.tr("Even out the volume"), s.even, .Even(!s.even)) }
@@ -106,8 +110,8 @@ priv fn account_settings(s: State, own: model.Own, part: str, mut v: ui.View<Msg
 }
 
 priv fn panel_box(mut v: ui.View<Msg>, look: Look, key: str, name: str, body: (mut ui.View<Msg>) -> ()) {
-    let st = v.style(ui.Style { bg: .Some(look.surface), radius: 24.0 })
-    v.col(key, ui.Box { gap: 4.0, style: st, pad: ui.Insets.all(16.0) }) { mut v =>
+    let st = v.style(ui.Style { bg: .Some(look.surface), radius: 18.0 })
+    v.col(key, ui.Box { gap: 4.0, style: st, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
         if !name.is_empty() { v.row("name", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => title(mut v, look, "t", name, 18.0) } }
         body(mut v)
     }
@@ -115,9 +119,10 @@ priv fn panel_box(mut v: ui.View<Msg>, look: Look, key: str, name: str, body: (m
 
 /// The value a setting has, which opens the others it can have.
 priv fn selector(mut v: ui.View<Msg>, look: Look, name: str, value: str, over: Over, w: f32) {
-    let st = v.style(ui.Style { border: .Some(look.line), border_w: 1.0, ..hit_style(look, .Some(look.raised), 12.0) })
+    // It rests on the raised colour, so the pointer takes it one further.
+    let st = v.style(ui.Style { hover_bg: .Some(look.line), border: .Some(look.line), border_w: 1.0, ..hit_style(look, .Some(look.raised), 12.0) })
     v.row("pick", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 8.0, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        opens(mut v, "$name: $value", over)
+        opens(mut v, look, "$name: $value", over)
         one(mut v, "t", value, look.ink, 14.0)
         draw_icon(mut v, "i", .Down, 16.0, look.muted)
     }
@@ -126,7 +131,8 @@ priv fn selector(mut v: ui.View<Msg>, look: Look, name: str, value: str, over: O
 priv fn select(s: State, mut v: ui.View<Msg>, name: str, of: Setting, w: f32) {
     let value = s.look.tr("Choose")
     for o in options_of(s, of) { if o.1 { value = o.0.clone() } }
-    selector(mut v, s.look, name, value, .Options { of, x: 0.0, y: 0.0 }, w)
+    // A narrow page leaves the words beside it their room.
+    selector(mut v, s.look, name, value, .Options { of, x: 0.0, y: 0.0 }, std.num.min(w, s.content_w() * 0.45))
 }
 
 /// The name of a code, or the code itself.
@@ -139,12 +145,14 @@ priv fn who(s: State, own: model.Own, mut v: ui.View<Msg>) {
     setting(mut v, s.look, "name", s.look.tr("Name"), "") { mut v =>
         let st = field_style(mut v, s.look, s.draft.name.is_empty())
         v.field("f", s.look.tr("Your name"), s.draft.name, ui.FieldSpec { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: 36.0 }, style: st }) { move t => .OwnName(t) }
+        typing(mut v)
         v.on_key(.Enter, ui.Mods {}, .OwnSave)
     }
     let wrong = s.draft.born.trim() != own.born && deezer.iso_day(s.draft.born).is_empty()
     setting(mut v, s.look, "born", s.look.tr("Date of birth"), if wrong { s.look.tr("Write it as 31/12/1990") } else { "" }) { mut v =>
         let st = field_style(mut v, s.look, s.draft.born.is_empty())
         v.field("f", s.look.tr("DD/MM/YYYY"), s.draft.born, ui.FieldSpec { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: 36.0 }, style: st }) { move t => .OwnBorn(t) }
+        typing(mut v)
         v.on_key(.Enter, ui.Mods {}, .OwnSave)
     }
     setting(mut v, s.look, "sex", s.look.tr("Sex"), "") { mut v =>

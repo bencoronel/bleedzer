@@ -24,6 +24,8 @@ pub struct Look {
     /// Beside the colours because everything that draws has them at hand.
     pub lang: model.Lang
     pub light: bool
+    /// The button the keyboard went to: the space bar presses it.
+    pub tabbed: Option<ui.Id> = .None
     pub bg: ui.Color
     /// Sidebar, player bar and cards.
     pub surface: ui.Color
@@ -164,14 +166,13 @@ pub fn title(mut v: ui.View<Msg>, look: Look, key: str, text: str, size: f32) {
     v.text(key, text, st)
 }
 
-/// The name of a page.
-pub fn headline(mut v: ui.View<Msg>, look: Look, key: str, text: str) { one_in(mut v, key, text, look.ink, 48.0, BLACK) }
-
 /// A button with words: filled red, or only outlined.
 pub fn word_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, main: bool, move msg: Msg) {
     let base = if main { deep_style(look, 12.0) } else { ui.Style { border: .Some(look.line), border_w: 1.0, ..hit_style(look, .Some(look.bg), 12.0) } }
     let st = v.style(ui.Style { color: .Some(if main { look.on } else { look.ink }), font: ui.Font.sized(13.0, SEMI), pad: ui.Insets.xy(16.0, 7.0), ..base })
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, msg.clone())
+    space_key(mut v, look, v.scope_id().child(key), msg)
+    hint(mut v, key, "")
 }
 
 /// A word or a letter in a small filled box.
@@ -187,7 +188,9 @@ pub fn badge(mut v: ui.View<Msg>, look: Look, key: str, text: str, fill: ui.Colo
 pub fn chip(mut v: ui.View<Msg>, look: Look, key: str, label: str, here: bool, move msg: Msg) {
     let base = ui.Style { border_w: 1.0, border: .Some(if here { look.ember } else { look.line }), ..hit_style(look, .Some(if here { look.wine } else { look.bg }), 13.0) }
     let st = v.style(ui.Style { color: .Some(if here { look.ink } else { look.muted }), font: ui.Font.sized(14.0, SEMI), pad: ui.Insets.xy(8.0, 3.0), ..base })
-    v.button_styled(key, label, st, msg)
+    v.button_styled(key, label, st, msg.clone())
+    space_key(mut v, look, v.scope_id().child(key), msg)
+    hint(mut v, key, "")
 }
 
 /// A button with a picture and words, outlined.
@@ -195,37 +198,76 @@ pub fn pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, m
     let base = if main { deep_style(look, 17.0) } else { ui.Style { border: .Some(look.line), border_w: 1.0, ..hit_style(look, .Some(look.bg), 12.0) } }
     let st = v.style(base)
     v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        space_key(mut v, look, v.scope_id(), msg)
         v.on_click(msg)
         draw_icon(mut v, "i", icon, 17.0, if main { look.on } else { look.ink })
         let words = text_style(mut v, if main { look.on } else { look.ink }, 13.0, SEMI)
         v.text("t", label, words)
     }
+    hint(mut v, key, "")
 }
 
 @derive(Copy, Eq)
 pub enum Icon { Play, Pause, Next, Previous, Shuffle, Repeat, RepeatOne, Heart, HeartFull, Search, Home, Flow, Album, Artist, Queue, Words, Plus, Back, Close, Grid, Then, Clock, Mic, Compass, Podcast, Fold, Dots, Down, Right, Stack, Sliders, Check, Gear, HomeFull, GridFull, AlbumFull, ArtistFull, PodcastFull, Bell, Pin, Unpin, Grip, Link, Trash }
 
+/// The same for what does not hear its own input yet: the menu opens in the middle of the window.
+pub fn menu_key(mut v: ui.View<Msg>, move msg: Msg) { v.on_key(.F { n: 10 }, ui.Mods { shift: true }, msg) }
+
+/// Shift+F10 on something in `rect`, as a right press on its left would be.
+pub fn menu_point(ev: ui.InputEvent) -> Option<(f32, f32)> {
+    if ev.kind is .Key { key, .. } && key is .F { n } && n == 10 && ev.mods.shift { .Some((ev.rect.x + 24.0, ev.rect.y + std.num.min(ev.rect.h, 48.0) - 6.0)) } else { .None }
+}
+
+/// For the field just closed: while one writes, these would leave the page or change the window.
+pub fn typing(mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.on_key(.Char { ch: 'b' }, ctrl, .Nothing)
+    v.on_key(.Char { ch: 'n' }, ctrl, .Nothing)
+    v.on_key(.Char { ch: ',' }, ctrl, .Nothing)
+    v.on_key(.Left, ui.Mods { opt: true }, .Nothing)
+    v.on_key(.Right, ui.Mods { opt: true }, .Nothing)
+}
+
+/// Whether the keyboard brought the focus to `id`, and that it left. A press does it with the pointer `over` it.
+pub fn tabbed(ev: ui.InputEvent, id: ui.Id, over: bool) -> Option<Msg> {
+    match ev.kind { .Focus => if over { .None } else { .Some(.Tabbed(id)) }, .Blur => .Some(.TabbedOff(id)), _ => .None }
+}
+
+/// The space bar plays and pauses, also after a press on a button; but on one the keyboard went to it presses that. For the box it is in, or the `id` just closed.
+pub fn space_key(mut v: ui.View<Msg>, look: Look, id: ui.Id, msg: Msg) {
+    if look.tabbed == .Some(id) { v.on_key(.Space, ui.Mods {}, msg.clone()) }
+}
+
 /// Names what was just closed, `key`, once the pointer rests on it. Only the nearest `on_input` hears the wheel, so it is handed on: `Roll`.
-pub fn hint(mut v: ui.View<Msg>, key: str, label: str) {
-    let id = v.scope_id().child(key)
+/// `row`: the button is of that row of the page, whose menu the right press asks for.
+pub fn hint(mut v: ui.View<Msg>, key: str, label: str, row: Option<u64> = .None) { hint_at(mut v, v.scope_id().child(key), label, row) }
+
+/// Without a `label` it names nothing.
+pub fn hint_at(mut v: ui.View<Msg>, id: ui.Id, label: str, row: Option<u64> = .None) {
+    let over = v.hover_within(id)
     v.on_input { move ev =>
+        if tabbed(ev, id, over) is .Some(m) { return .Send(m) }
+        if menu_point(ev) is .Some((x, y)) { return .Send(if row is .Some(r) { .RowMenu { row: r, x, y } } else { .RightAt { x, y } }) }
         match ev.kind {
-            .Move => .Send(.Hint(Tip { id, label: label.clone(), x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h })),
+            .Move => if label.is_empty() { .Pass } else { .Send(.Hint(Tip { id, label: label.clone(), x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h })) },
             .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x, y: ev.rect.y }),
+            // The right button is not handed on to the row below either.
+            .Down { button: .Right, .. } => .Send(if row is .Some(r) { .RowMenu { row: r, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y } } else { .RightAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y } }),
             _ => .Pass,
         }
     }
 }
 
 /// A square button that is only a picture, named by `label` for screen readers and under the pointer.
-pub fn icon_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, color: ui.Color, move msg: Msg) {
+pub fn icon_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, color: ui.Color, move msg: Msg, row: Option<u64> = .None) {
     icon_box(mut v, look, key, label, icon, 32.0, 18.0, color, msg)
-    hint(mut v, key, label)
+    hint(mut v, key, label, row)
 }
 
 pub fn icon_box(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, side: f32, size: f32, color: ui.Color, move msg: Msg) {
     let st = v.style(hit_style(look, .None, side / 2.0))
     v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: st }) { mut v =>
+        space_key(mut v, look, v.scope_id(), msg)
         v.on_click(msg)
         v.describe_click_label(label)
         draw_icon(mut v, "i", icon, size, color)
@@ -234,13 +276,19 @@ pub fn icon_box(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Ico
 
 /// The round red button that plays. While what it plays is waited for, it breathes with `beat`.
 pub fn play_button(mut v: ui.View<Msg>, look: Look, key: str, side: f32, on: bool, move msg: Msg, beat: Option<bool> = .None) {
+    play_box(mut v, look, key, side, on, msg, beat)
+    hint(mut v, key, look.tr(if on { "Pause" } else { "Play" }))
+}
+
+/// The same without its `hint`, for where something else hears the pointer: only the first `on_input` counts.
+pub fn play_box(mut v: ui.View<Msg>, look: Look, key: str, side: f32, on: bool, move msg: Msg, beat: Option<bool> = .None) {
     let st = v.style(ui.Style { opacity: if beat == .Some(true) { 0.5 } else { 1.0 }, transition: if beat.is_some() { .Curve(motion.DRIFT.enter) } else { .Inherit }, ..red_style(look, side / 2.0) })
     v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: st }) { mut v =>
+        space_key(mut v, look, v.scope_id(), msg)
         v.on_click(msg)
         v.describe_click_label(look.tr(if on { "Pause" } else { "Play" }))
         draw_icon(mut v, "i", if on { .Pause } else { .Play }, side * 0.5, look.on)
     }
-    hint(mut v, key, look.tr(if on { "Pause" } else { "Play" }))
 }
 
 pub fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui.Color) {

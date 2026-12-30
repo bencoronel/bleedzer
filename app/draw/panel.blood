@@ -1,11 +1,11 @@
-/// What covers the page: what plays next, or the words of what plays.
+/// Beside the page, what plays next; and over the whole window, the words of what plays.
 namespace bleedzer
 
 pub fn full_screen(s: State, mut v: ui.View<Msg>) {
     // The words are white on a dark colour in any theme.
-    let tint = if s.panel == .Words { if s.playing.track is .Some(t) { s.tints.lookup(t.cover) ?? black() } else { black() } } else { s.look.bg }
+    let tint = if s.playing.track is .Some(t) { s.tints.lookup(t.cover) ?? black() } else { black() }
     let st = v.style(ui.Style { bg: .Some(tint), clip_children: true, fade_enter: true, enter_dy: 24.0 })
-    v.col("full", ui.Box { h: .Fill, style: st }) { mut v => if s.panel == .Queue { queue(s, mut v) } else { words(s, mut v) } }
+    v.col("full", ui.Box { h: .Fill, style: st }) { mut v => words(s, mut v) }
 }
 
 priv fn big_cover(s: State, mut v: ui.View<Msg>, side: f32, radius: f32) {
@@ -13,38 +13,39 @@ priv fn big_cover(s: State, mut v: ui.View<Msg>, side: f32, radius: f32) {
     cover(s, mut v, "cover", url, HERO, side, radius)
 }
 
-priv fn queue(s: State, mut v: ui.View<Msg>) {
-    v.row("head", ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, justify: .End, pad: ui.Insets.xy(40.0, 0.0) }) { mut v => icon_button(mut v, s.look, "close", s.look.tr("Close queue"), .Down, s.look.ink, .Show(.Queue)) }
-    let side = std.num.clamp(s.width * 0.25, 220.0, 319.0)
-    v.row("body", ui.Box { h: .Fill, gap: 49.0, pad: ui.Insets { left: 77.0, top: 0.0, right: 68.0, bottom: 0.0 } }) { mut v =>
-        v.col("now", ui.Box { w: .Fixed { pt: side }, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 33.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            big_cover(s, mut v, side, 16.0)
-            let .Some(t) = s.playing.track else { return }
-            v.row("acts", ui.Box { w: .Hug, h: .Fixed { pt: 60.0 }, align: .Center, gap: 8.0 }) { mut v =>
-                if t.stream.is_empty() {
-                    icon_button(mut v, s.look, "sing", s.look.tr("Lyrics"), .Mic, s.look.ink, .Show(.Words))
-                    if s.account.is_some() { add_button(mut v, s.look, t); love_button(mut v, s.look, t) }
-                }
-                dots_button(mut v, s.look, t)
-            }
-            v.text_box("t", t.title, .Fill, .Fixed { pt: 26.0 }, v.style(ui.Style { color: .Some(s.look.ink), font: ui.Font.aligned(18.0, BOLD, .Center) }))
-            v.text_box("a", t.by(), .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { color: .Some(s.look.muted), font: ui.Font.aligned(14.0, REGULAR, .Center) }))
+/// The queue, as high as the page and its strip.
+pub fn queue(s: State, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(s.look.surface), clip_children: true, fade_enter: true })
+    v.col("queue", ui.Box { w: .Fixed { pt: s.queue_w() }, h: .Fill, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: QUEUE_HEAD }, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+            one_in(mut v, "t", s.look.tr("Queue"), s.look.ink, 18.0, BOLD)
+            if s.account.is_some() && s.queue_at < s.queue.len() { icon_button(mut v, s.look, "keep", s.look.tr("Save the queue as a playlist"), .Plus, s.look.ink, .ListOf(.Queue)) }
+            if s.next_row() < s.queue.len() { icon_button(mut v, s.look, "clear", s.look.tr("Clear the queue"), .Trash, s.look.ink, .ClearQueue) }
+            icon_button(mut v, s.look, "close", s.look.tr("Close queue"), .Close, s.look.ink, .ShowQueue)
         }
-        v.col("next", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 33.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let total: u64 = 0
-            for t in s.queue { total += t.ms }
-            v.row("t", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 5.0 }) { mut v =>
-                say(mut v, "t", s.look.tr("Queue"), s.look.ink, 14.0)
-                if s.queue.is_empty() { return }
-                say(mut v, "n", "· ${count_of(s.look, s.queue.len())} · ${long_time(s.look, total)}", s.look.muted, 14.0)
-                v.spacer("air", .Fill, .Fixed { pt: 1.0 })
-                if s.account.is_some() { icon_button(mut v, s.look, "keep", s.look.tr("Save the queue as a playlist"), .Plus, s.look.ink, .ListOf(.Queue)) }
-                if s.queue.len() > 1 { icon_button(mut v, s.look, "clear", s.look.tr("Clear the queue"), .Trash, s.look.ink, .ClearQueue) }
-            }
-            rule(mut v, s.look, "edge")
-            queue_rows(s, mut v)
+        if s.queue_at >= s.queue.len() {
+            v.row("none", ui.Box { h: .Fixed { pt: 120.0 }, align: .Center, justify: .Center }) { mut v => say(mut v, "t", s.look.tr("The queue is empty."), s.look.muted, 14.0) }
+            return
         }
+        part_head(mut v, "playing") { mut v => one_in(mut v, "t", s.look.tr("Playing now"), s.look.muted, 12.0, SEMI) }
+        now_row(s, mut v)
+        part_head(mut v, "next") { mut v =>
+            let rest = s.queue.slice(s.next_row(), s.queue.len())
+            let ms: u64 = 0
+            for t in rest { ms += t.ms }
+            let head = "${s.look.tr("Next up")} • ${count_of(s.look, rest.len())}"
+            let whole = "$head • ${long_time(s.look, ms)}"
+            // How long it lasts is whole or left out.
+            let fits = v.measure_text(whole, ui.Font.sized(12.0, SEMI)) <= s.queue_w() - 26.0
+            one_in(mut v, "t", if fits { whole } else { head }, s.look.muted, 12.0, SEMI)
+        }
+        queue_rows(s, mut v)
     }
+}
+
+/// The line of words over a part of the queue, with its buttons.
+priv fn part_head(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: QUEUE_SECTION }, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v => body(mut v) }
 }
 
 /// 16620000 as "4 hr 37 min".
@@ -54,19 +55,14 @@ pub fn long_time(look: Look, ms: u64) -> str {
 }
 
 priv fn queue_rows(s: State, mut v: ui.View<Msg>) {
-    if s.queue.is_empty() {
-        v.spacer("air", .Fill, .Fixed { pt: 24.0 })
-        say(mut v, "none", s.look.tr("The queue is empty."), s.look.muted, 14.0)
-        return
-    }
     let (view, most) = s.queue_view()
-    let at = list_part(v.spring("y", std.num.min(s.queue_scroll, most), motion.LEAD), view, 0.0, TRACK_H, s.queue.len())
-    let names = s.width >= 1100.0
+    let next = s.next_row()
+    let at = list_part(v.spring("y", std.num.min(s.queue_scroll, most), motion.LEAD), view, 0.0, TRACK_H, s.queue.len() - next)
     v.row("rows", ui.Box { h: .Fixed { pt: view } }) { mut v =>
         let clip = v.style(ui.Style { clip_children: true })
         v.list("list", ui.Box { h: .Fill, style: clip }, at) { mut v =>
-            for i in at.first..at.end { queue_row(s, mut v, s.shown_at(i - 1), names) }
-            if dragged_away(s, at.first - 1, at.end - 1) is .Some(i) { if i < s.queue.len() { queue_row(s, mut v, i, names, 0.0) } }
+            for i in at.first..at.end { queue_row(s, mut v, s.shown_at(next + i - 1, true)) }
+            if dragged_away(s, next + at.first - 1, next + at.end - 1, true) is .Some(i) { if i < s.queue.len() { queue_row(s, mut v, i, 0.0) } }
         }
         v.on_input { move ev => if ev.kind is .Wheel { dy, .. } { .Send(.QueueBy(dy)) } else { .Pass } }
         moving_bar(s, mut v, view, most, std.num.min(s.queue_scroll, most)) { r => .QueueTo(r) }
@@ -74,36 +70,38 @@ priv fn queue_rows(s: State, mut v: ui.View<Msg>) {
 }
 
 /// What a drag of a row does. Whatever can be dragged gets no click of the pointer, so a press that hardly moved is `click`.
-pub fn drag_step(s: State, row: u64, e: ui.DragEvent, move click: Option<Msg>) -> Option<Msg> {
+pub fn drag_step(s: State, row: u64, queue: bool, e: ui.DragEvent, move click: Option<Msg>) -> Option<Msg> {
     match e.kind {
-        .Start => .None
-        .Move => if s.drag.is_some() || e.dy.abs() >= 6.0 { .Some(.Drag { row, x: e.x, y: e.y }) } else { .None }
+        // A new press: what Escape let go of is over.
+        .Start => .Some(.DragOff)
+        .Move => if s.drag.is_some() || e.dx.abs() >= 6.0 || e.dy.abs() >= 6.0 { .Some(.Drag { row, x: e.x, y: e.y, queue }) } else { .None }
         .End => if s.drag.is_some() { .Some(.Drop) } else if e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h { move click } else { .None }
         .Cancel => .Some(.DragOff)
     }
 }
 
 /// How a row looks while one is dragged: they slide apart, and that one shows, faint and ringed, where it would land. While the list scrolls they go with it instead.
-pub fn drag_style(s: State, i: u64) -> ui.Style {
-    let taken = if s.drag is .Some(d) { d.row == i } else { false }
+pub fn drag_style(s: State, i: u64, queue: bool) -> ui.Style {
+    let taken = if s.drag is .Some(d) { d.queue == queue && d.row == i } else { false }
     let hit = hit_style(s.look, .None, 12.0)
     ui.Style { opacity: if taken { 0.6 } else { 1.0 }, bg: if taken { .Some(s.look.surface) } else { hit.bg }, border_w: 2.0, border: .Some(if taken { s.look.ember } else { ui.Color.clear() }), clip_children: true, animate: s.drag.is_some() && !s.moving, ..hit }
 }
 
 /// The dragged row when its place is not among `first..end`: it stays declared, without height, or its drag would end.
-pub fn dragged_away(s: State, first: u64, end: u64) -> Option<u64> {
+pub fn dragged_away(s: State, first: u64, end: u64, queue: bool) -> Option<u64> {
     let .Some(d) = s.drag else { return .None }
+    if d.queue != queue { return .None }
     let to = s.drop_at(d)
     if to < first || to >= end { .Some(d.row) } else { .None }
 }
 
-pub fn grip(s: State, mut v: ui.View<Msg>, i: u64) {
+pub fn grip(s: State, mut v: ui.View<Msg>, i: u64, queue: bool) {
     v.row("grip", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: v.style(hit_style(s.look, .None, 6.0)) }) { mut v =>
-        v.on_drag { e => drag_step(s, i, e, .None) }
+        v.on_drag { e => drag_step(s, i, queue, e, .None) }
         v.on_click(.Nothing)
         v.describe_click_label(s.look.tr("Move, by dragging it or with the arrows up and down"))
-        if i > 0 { v.on_key(.Up, ui.Mods {}, .MoveRow { row: i, to: i - 1 }) }
-        v.on_key(.Down, ui.Mods {}, .MoveRow { row: i, to: i + 1 })
+        if i > 0 { v.on_key(.Up, ui.Mods {}, .MoveRow { row: i, to: i - 1, queue }) }
+        v.on_key(.Down, ui.Mods {}, .MoveRow { row: i, to: i + 1, queue })
         draw_icon(mut v, "i", .Grip, 14.0, s.look.muted)
     }
     hint(mut v, "grip", s.look.tr("Move"))
@@ -113,43 +111,93 @@ pub fn grip(s: State, mut v: ui.View<Msg>, i: u64) {
 pub fn held_song(s: State, mut v: ui.View<Msg>) {
     let (.Some(d), .Some(t)) = (s.drag, s.held()) else { return }
     let left = std.num.max(std.num.min(d.x + 14.0, s.width - 336.0), 0.0)
+    // Those that are picked go together.
+    let many = if !d.queue && s.picked.len() > 1 { s.picked.len() } else { 0 }
     v.col("held", ui.Box { h: .Fill, pad: ui.Insets { left, top: std.num.max(d.y - TRACK_H / 2.0, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(s.look.surface), radius: 12.0, border_w: 1.0, border: .Some(s.look.line) })
         v.row("in", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: TRACK_H }, gap: 12.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             cover(s, mut v, "c", t.cover, THUMB, 40.0, 8.0)
             v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-                one_in(mut v, "t", t.title, s.look.ink, 15.0, SEMI)
-                one(mut v, "a", t.by(), s.look.muted, 13.0)
+                one_in(mut v, "t", if many > 0 { count_of(s.look, many) } else { t.title }, s.look.ink, 15.0, SEMI)
+                if many == 0 { one(mut v, "a", t.by(), s.look.muted, 13.0) }
             }
         }
     }
 }
 
-priv fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, names: bool, h: f32 = TRACK_H) {
+/// The song that plays: it stays where it is.
+priv fn now_row(s: State, mut v: ui.View<Msg>) {
+    let i = s.queue_at
     let t = s.queue[i].clone()
-    let here = i == s.queue_at
-    let more = if here { s.look.ember } else { s.look.muted }
-    let st = v.style(drag_style(s, i))
-    v.row_ix(i + 1, ui.Box { h: .Fixed { pt: h }, gap: 8.0, align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        v.on_drag { e => drag_step(s, i, e, .Some(.Jump(i))) }
+    let over = v.hover_within(v.scope_id().child("now"))
+    let st = v.style(ui.Style { bg: if over { .Some(s.look.raised) } else { .None }, ..hit_style(s.look, .None, 10.0) })
+    v.row("now", ui.Box { h: .Fixed { pt: TRACK_H }, gap: 10.0, align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        // A drag that does nothing keeps one press from playing it again.
+        v.on_drag { _ => .None }
         v.on_click(.Jump(i))
-        grip(s, mut v, i)
-        track_art(s, mut v, t, here, 40.0)
-        v.spacer("air", .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 })
-        v.col("t", ui.Box {}) { mut v =>
-            one_in(mut v, "t", t.title, if here { s.look.ember } else { s.look.ink }, 15.0, SEMI)
-            if !names { one(mut v, "a", t.by(), s.look.muted, 13.0) }
-        }
-        row_buttons(s, mut v, t)
-        if names { v.col("a", ui.Box { w: .Fixed { pt: 132.0 } }) { mut v => one(mut v, "t", t.by(), more, 14.0) } }
-        v.col("d", ui.Box { w: .Fixed { pt: 64.0 } }) { mut v => say(mut v, "t", clock(t.ms), more, 14.0) }
-        if here { v.spacer("drop", .Fixed { pt: 32.0 }, .Fixed { pt: 1.0 }) } else { icon_button(mut v, s.look, "drop", s.look.tr("Remove from queue"), .Close, s.look.muted, .Remove(i)) }
+        // Here it is not for the songs picked in the page.
+        v.on_key(.Delete, ui.Mods {}, .Nothing)
+        song_cells(s, mut v, t, true)
+        v.col("d", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => say(mut v, "t", clock(t.ms), s.look.ember, 12.0) }
     }
+    row_input(s, mut v, i)
+}
+
+priv fn song_cells(s: State, mut v: ui.View<Msg>, t: model.Track, here: bool) {
+    track_art(s, mut v, t, here, 40.0)
+    v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+        one_in(mut v, "t", t.title, if here { s.look.ember } else { s.look.ink }, 15.0, SEMI)
+        one(mut v, "a", t.by(), s.look.muted, 13.0)
+    }
+}
+
+/// Two presses play, the right one asks for its menu, and the wheel is the list's.
+priv fn row_input(s: State, mut v: ui.View<Msg>, i: u64) {
+    v.on_input { move ev =>
+        if menu_point(ev) is .Some((x, y)) { return .Send(.Over(.Queued { row: i, x, y })) }
+        match ev.kind {
+            .Down { button, clicks } => match button {
+                .Right => .Send(.RightAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
+                .Left => if clicks == 2 { .Send(.Jump(i)) } else { .Pass },
+                _ => .Pass,
+            },
+            .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, h: f32 = TRACK_H) {
+    let t = s.queue[i].clone()
+    let over = s.drag.is_none() && v.hover_within(v.scope_id().index(i + 1))
+    let rest = drag_style(s, i, true)
+    let st = v.style(ui.Style { bg: if over { .Some(s.look.raised) } else { rest.bg }, radius: 10.0, ..rest })
+    v.row_ix(i + 1, ui.Box { h: .Fixed { pt: h }, gap: 10.0, align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.on_drag { e => drag_step(s, i, true, e, .None) }
+        // From the keyboard.
+        v.on_click(.Jump(i))
+        v.on_key(.Delete, ui.Mods {}, .Remove(i))
+        let alt = ui.Mods { opt: true }
+        if i > s.next_row() { v.on_key(.Up, alt, .MoveRow { row: i, to: i - 1, queue: true }) }
+        v.on_key(.Down, alt, .MoveRow { row: i, to: i + 1, queue: true })
+        song_cells(s, mut v, t, false)
+        // The button takes the place of the time under the pointer; it is there for the keyboard all along.
+        v.stack("end", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
+            v.row("d", ui.Box { h: .Fill, align: .Center }) { mut v => say(mut v, "t", if over { "" } else { clock(t.ms) }, s.look.muted, 12.0) }
+            v.row("x", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                icon_button(mut v, s.look, "drop", s.look.tr("Remove from queue"), .Close, if over { s.look.muted } else { ui.Color.clear() }, .Remove(i))
+            }
+        }
+    }
+    row_input(s, mut v, i)
 }
 
 priv fn words(s: State, mut v: ui.View<Msg>) {
     let look = look_of(s.tone, false, s.look.lang)
-    v.row("head", ui.Box { h: .Fixed { pt: WORDS_TOP }, align: .Center, pad: ui.Insets.xy(40.0, 0.0) }) { mut v => icon_button(mut v, look, "close", look.tr("Close lyrics"), .Close, look.ink, .Show(.Words)) }
+    v.row("head", ui.Box { h: .Fixed { pt: WORDS_TOP }, pad: ui.Insets { left: 30.0, top: 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        icon_box(mut v, look, "close", look.tr("Close lyrics"), .Close, 44.0, 22.0, look.ink, .Show(.Words))
+        hint(mut v, "close", look.tr("Close lyrics"))
+    }
     let side = std.num.clamp(s.width * 0.281, 240.0, 360.0)
     v.row("body", ui.Box { h: .Fill, gap: 64.0, align: .Center, pad: ui.Insets { left: 95.0, top: 0.0, right: 64.0, bottom: 0.0 } }) { mut v =>
         big_cover(s, mut v, side, 24.0)
@@ -158,7 +206,9 @@ priv fn words(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn sung(mut v: ui.View<Msg>, i: u64, text: str, color: ui.Color, size: f32) {
-    v.item_styled(i, text, v.style(ui.Style { color: .Some(color), font: ui.Font { line_height: size, ..ui.Font.aligned(size, BLACK, .Center) } }))
+    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(size, BLACK, .Center) })
+    // A long line goes on in a second one.
+    v.col_ix(i, ui.Box { align: .Center }) { mut v => v.text("t", text, st) }
 }
 
 /// A line of timed words, which moves up as the song goes on; a press takes the song there. A preview is cut from somewhere in the song, so its times do not fit.
@@ -166,7 +216,7 @@ priv fn verse(s: State, mut v: ui.View<Msg>, i: u64, line: model.Verse, look: Lo
     let st = v.style(ui.Style { opacity: if here { 1.0 } else { UNSUNG }, animate: true, fade_enter: true })
     v.col_ix(i, ui.Box { style: st }) { mut v =>
         if !s.playing.preview { v.on_click(.SeekAt(line.ms)) }
-        sung(mut v, 0, if line.words.is_empty() { "♪" } else { line.words }, look.ink, 40.0)
+        sung(mut v, 0, if line.words.is_empty() { "♪" } else { line.words }, look.ink, std.num.clamp(s.width * 0.031, 26.0, 40.0))
     }
 }
 

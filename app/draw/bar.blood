@@ -1,138 +1,170 @@
 /// The bar along the bottom: what plays and how.
 namespace bleedzer
 
-/// A line that shows a share of something and is dragged to change it.
-priv fn slider(mut v: ui.View<Msg>, look: Look, key: str, label: str, w: ui.Sizing, width_of: f32, ratio: f32, send: fn(f32) -> Msg) {
-    v.col(key, ui.Box { w, h: .Fixed { pt: 16.0 }, justify: .Center }) { mut v =>
-        v.on_drag { e => .Some(send(e.ratio_x())) }
+/// A line that shows a share of something and is dragged to change it: thicker and with a knob under the pointer.
+priv fn slider(mut v: ui.View<Msg>, look: Look, key: str, label: str, w: f32, ratio: f32, held: bool, send: fn(ui.DragEvent) -> Msg) {
+    let id = v.scope_id().child(key)
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 16.0 } }) { mut v =>
+        v.on_drag { e => .Some(send(e)) }
         v.describe_range(ratio, 0.0, 1.0, true, true)
         v.describe(0, label)
-        let filled = std.num.clamp(ratio, 0.0, 1.0) * width_of
-        let under = v.style(ui.Style { bg: .Some(look.line), radius: 2.0, clip_children: true })
-        v.row("under", ui.Box { h: .Fixed { pt: 3.0 }, style: under }) { mut v =>
-            let over = v.style(ui.Style { bg: .Some(look.accent), radius: 2.0 })
-            v.rect("over", ui.Box { w: .Fixed { pt: filled }, h: .Fixed { pt: 3.0 }, style: over })
+        let near = held || v.hover_within(id)
+        let at = std.num.clamp(ratio, 0.0, 1.0)
+        v.canvas_static("c", ui.Size { w, h: 16.0 }) { mut c =>
+            let r: f32 = if near { 3.0 } else { 2.0 }
+            let p = Pen { k: 1.0, color: look.line }
+            capsule(mut c, p, r, r, 8.0, w - r, 8.0)
+            if at > 0.0 { capsule(mut c, Pen { k: 1.0, color: look.accent }, r, r, 8.0, std.num.max(at * w - r, r), 8.0) }
+            if near { disc(mut c, Pen { k: 1.0, color: look.ink }, std.num.clamp(at * w, 6.0, w - 6.0), 8.0, 6.0) }
         }
     }
 }
 
 pub fn player_bar(s: State, mut v: ui.View<Msg>) {
     let p = s.playing
-    let side = if s.width < 1100.0 { 280.0 } else { 380.0 }
+    let (side, mid) = s.bar_widths()
     rule(mut v, s.look, "line")
     let st = v.style(ui.Style { bg: .Some(s.look.surface) })
-    v.row("bar", ui.Box { h: .Fixed { pt: BAR_H - 1.0 }, align: .Center, gap: 12.0, style: st, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
-        v.row("now", ui.Box { w: .Fixed { pt: side }, align: .Center, gap: 8.0 }) { mut v =>
-            let .Some(t) = p.track else { say(mut v, "idle", s.look.tr("Nothing is playing"), s.look.muted, 13.0); return }
-            cover(s, mut v, "c", t.cover, THUMB, 48.0, 8.0)
-            // As wide as its words, so that the heart stands beside them.
-            let own = v.measure_text(t.title, ui.Font.sized(15.0, SEMI))
-            let under = v.measure_text(t.by(), ui.Font.sized(13.0, REGULAR)) + (if p.preview { 92.0 } else { 0.0 })
-            let w = std.num.clamp(std.num.max(own, under) + 8.0, 40.0, side - 148.0)
-            v.col("t", ui.Box { w: .Fixed { pt: w }, gap: 1.0 }) { mut v =>
-                one_in(mut v, "t", t.title, s.look.ink, 15.0, SEMI)
-                v.row("by", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    if p.preview { badge(mut v, s.look, "cut", s.look.tr("30 s PREVIEW"), s.look.ink) }
-                    by_line(mut v, s.look, "a", t, s.look.ink, 13.0)
-                }
-            }
-            v.spacer("air", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
-            if s.account.is_some() && t.stream.is_empty() {
-                love_button(mut v, s.look, t)
-                add_button(mut v, s.look, t)
-            }
-        }
-        v.col("middle", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+    v.row("bar", ui.Box { h: .Fixed { pt: BAR_H - 1.0 }, align: .Center, gap: BAR_GAP, style: st, pad: ui.Insets { left: BAR_LEFT, top: 0.0, right: BAR_RIGHT, bottom: 0.0 } }) { mut v =>
+        playing_now(s, mut v, side)
+        v.col("middle", ui.Box { w: .Fixed { pt: mid }, gap: 2.0, align: .Center }) { mut v =>
             v.row("keys", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 icon_button(mut v, s.look, "shuffle", s.look.tr(if p.shuffle { "Turn off shuffle" } else { "Shuffle" }), .Shuffle, if p.shuffle { s.look.ember } else { s.look.ink }, .Shuffle)
                 icon_button(mut v, s.look, "prev", s.look.tr("Previous"), .Previous, s.look.ink, .Previous)
-                play_button(mut v, s.look, "play", 32.0, p.on, .Toggle, if s.wait_to_play() { .Some(s.beat) } else { .None })
+                play_button(mut v, s.look, "play", 36.0, p.on, .Toggle, if s.wait_to_play() { .Some(s.beat) } else { .None })
                 icon_button(mut v, s.look, "next", s.look.tr("Next"), .Next, s.look.ink, .Next)
                 let rep: Icon = if p.repeat == .One { .RepeatOne } else { .Repeat }
                 let rep_label = s.look.tr(match p.repeat { .Off => "Repeat", .All => "Repeat only this one", .One => "Don't repeat" })
                 icon_button(mut v, s.look, "repeat", rep_label, rep, if p.repeat == .Off { s.look.ink } else { s.look.ember }, .Repeat)
             }
-            let track_w = std.num.clamp(s.width - side * 2.0 - 200.0, 120.0, 276.0)
-            v.row("progress", ui.Box { w: .Hug, gap: 14.0, align: .Center }) { mut v =>
-                say(mut v, "at", if p.loading { "…" } else { clock(p.at_ms) }, s.look.ink, 12.0)
+            let at = if p.loading { "…" } else { clock(p.at_ms) }
+            let live = if p.track is .Some(t) { t.stream != "" && t.ms == 0 } else { false }
+            let total = if live { s.look.tr("LIVE") } else { clock(p.total_ms) }
+            let words = v.measure_text(at, ui.Font.sized(12.0, REGULAR)) + v.measure_text(total, ui.Font.sized(12.0, REGULAR))
+            v.row("progress", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                say(mut v, "at", at, s.look.muted, 12.0)
                 let ratio = if p.total_ms == 0 { 0.0 } else { p.at_ms.to_f32() / p.total_ms.to_f32() }
-                slider(mut v, s.look, "seek", s.look.tr("Position in the song"), .Fixed { pt: track_w }, track_w, ratio) { r => .SeekTo(r) }
-                let live = if p.track is .Some(t) { t.stream != "" && t.ms == 0 } else { false }
-                say(mut v, "total", if live { s.look.tr("LIVE") } else { clock(p.total_ms) }, s.look.ink, 12.0)
+                slider(mut v, s.look, "seek", s.look.tr("Position in the song"), std.num.max(mid - words - 22.0, 60.0), ratio, false) { e => .SeekTo(e.ratio_x()) }
+                say(mut v, "total", total, s.look.muted, 12.0)
             }
         }
-        v.row("tools", ui.Box { w: .Fixed { pt: side }, align: .Center, justify: .End, gap: 4.0 }) { mut v =>
-            icon_button(mut v, s.look, "lyrics", s.look.tr("Lyrics"), .Mic, if s.panel == .Words { s.look.ember } else { s.look.ink }, .Show(.Words))
-            icon_button(mut v, s.look, "queue", s.look.tr("Queue"), .Stack, if s.panel == .Queue { s.look.ember } else { s.look.ink }, .Show(.Queue))
-            // Its slider shows at once, and the wheel is its own: no hint.
-            v.row("volume", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(hit_style(s.look, .None, 16.0)) }) { mut v =>
-                v.on_click(.Mute)
-                v.describe_click_label(s.look.tr(if p.volume > 0.0 { "Mute" } else { "Unmute" }))
-                volume_icon(mut v, 20.0, s.look.ink, p.volume)
-            }
-            volume_wheel(mut v)
-            icon_button(mut v, s.look, "audio", s.look.tr("Audio settings"), .Sliders, if s.over is .Audio { s.look.ember } else { s.look.ink }, .Over(.Audio))
-        }
+        tools(s, mut v, side)
     }
 }
 
-priv fn volume_id() -> ui.Id { ui.key("root").child("all").child("bar").child("tools").child("volume") }
-pub fn volume_box_id() -> ui.Id { ui.key("root").child("volume").child("line").child("box") }
+/// The song on the left: a right press anywhere on it opens its menu (`RightAt`).
+priv fn playing_now(s: State, mut v: ui.View<Msg>, side: f32) {
+    let p = s.playing
+    v.row("now", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: 60.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        let .Some(t) = p.track else { say(mut v, "idle", s.look.tr("Nothing is playing"), s.look.muted, 13.0); return }
+        let art = v.style(hit_style(s.look, .None, 10.0))
+        v.row("c", ui.Box { w: .Fixed { pt: 54.0 }, h: .Fixed { pt: 54.0 }, align: .Center, justify: .Center, style: art }) { mut v =>
+            if !t.album_id.is_empty() {
+                v.on_click(.Nav(.Album(t.album_id.clone())))
+                v.describe_click_label(s.look.tr("Go to album"))
+            }
+            cover(s, mut v, "i", t.cover, THUMB, 50.0, 8.0)
+        }
+        // A narrow window keeps only the dots: their menu has the rest.
+        let roomy = side >= 240.0
+        let own = s.account.is_some() && t.stream.is_empty()
+        let buttons: f32 = if roomy && own { 3.0 } else { 1.0 }
+        // As wide as its words, so that the buttons stand beside them.
+        let title = v.measure_text(t.title, ui.Font.sized(15.0, SEMI))
+        let quality = if roomy || p.preview { s.sounds_as() } else { "" }
+        // With its padding and the gap before it. There is always room for a quality, so that nothing moves when it comes; a preview's is wider.
+        let badge_w = std.num.max(if quality.is_empty() { 0.0 } else { v.measure_text(quality, ui.Font.sized(10.0, BOLD)) + 18.0 }, if roomy { 66.0 } else { 0.0 })
+        let under = artists_w(mut v, t, 13.0)
+        let w = std.num.clamp(std.num.max(title, under) + 8.0, 0.0, std.num.max(side - 62.0 - buttons * 40.0 - badge_w, 24.0))
+        v.col("t", ui.Box { w: .Fixed { pt: w }, gap: 1.0 }) { mut v =>
+            one_in(mut v, "t", t.title, s.look.ink, 15.0, SEMI)
+            by_line(mut v, s.look, "by", t, s.look.muted, 13.0, w)
+        }
+        if roomy && own {
+            love_button(mut v, s.look, t)
+            add_button(mut v, s.look, t)
+        }
+        dots_button(mut v, s.look, t)
+        if !quality.is_empty() { badge(mut v, s.look, "quality", quality, if p.preview { s.look.ink } else { s.look.muted }) }
+    }
+    v.on_input { move ev =>
+        if ev.kind is .Down { button: .Right, .. } { .Send(.RightAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }) } else { .Pass }
+    }
+}
 
-/// For what was just closed.
-priv fn volume_wheel(mut v: ui.View<Msg>) {
+/// The wheel over any of them changes the volume: the buttons hand it on as `Roll`.
+priv fn tools(s: State, mut v: ui.View<Msg>, side: f32) {
+    let p = s.playing
+    let tight = side < 200.0
+    v.row("tools", ui.Box { w: .Fixed { pt: side }, align: .Center, justify: .End, gap: if tight { 0.0 } else { 4.0 } }) { mut v =>
+        icon_button(mut v, s.look, "lyrics", s.look.tr("Lyrics"), .Mic, if s.panel == .Words { s.look.ember } else { s.look.ink }, .Show(.Words))
+        icon_button(mut v, s.look, "queue", s.look.tr("Queue"), .Stack, if s.queue_open { s.look.ember } else { s.look.ink }, .ShowQueue)
+        let label = s.look.tr(if p.volume > 0.0 { "Mute" } else { "Unmute" })
+        v.row("volume", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: v.style(hit_style(s.look, .None, 16.0)) }) { mut v =>
+            space_key(mut v, s.look, v.scope_id(), .Mute)
+            v.on_click(.Mute)
+            v.describe_click_label(label)
+            volume_icon(mut v, 20.0, s.look.ink, p.volume)
+        }
+        hint(mut v, "volume", label)
+        slider(mut v, s.look, "slider", s.look.tr("Volume"), s.volume_w(), p.volume, s.volume_held) { e => .VolumeDrag { to: e.ratio_x(), held: e.kind == .Start || e.kind == .Move } }
+        v.on_key(.Left, ui.Mods {}, .VolumeBy(-0.05))
+        v.on_key(.Down, ui.Mods {}, .VolumeBy(-0.05))
+        v.on_key(.Right, ui.Mods {}, .VolumeBy(0.05))
+        v.on_key(.Up, ui.Mods {}, .VolumeBy(0.05))
+        icon_button(mut v, s.look, "audio", s.look.tr("Audio settings"), .Sliders, if s.over is .Audio { s.look.ember } else { s.look.ink }, .Over(.Audio))
+    }
     v.on_input { move ev =>
         if ev.kind is .Wheel { dy, .. } { .Send(.VolumeBy(if dy > 0.0 { -0.05 } else { 0.05 })) } else { .Pass }
     }
 }
 
-const VOLUME_W: f32 = 160.0
-const KNOB: f32 = 7.0
-
-/// It shows while the pointer is on its button or on itself, and while its knob is held.
-/// It stands on the button, without a gap for the pointer to fall through.
-pub fn volume_box(s: State, mut v: ui.View<Msg>) {
-    let wanted = s.volume_held || v.hover_within(volume_id()) || v.hover_within(volume_box_id())
-    let open = v.spring("volume_open", if wanted { 1.0 } else { 0.0 }, motion.SNAP)
-    if open <= 0.01 { return }
-    v.col("volume", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 55.0 } }) { mut v =>
-        v.row("line", ui.Box { justify: .End, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-            v.col("box", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 74.0 }, pad: ui.Insets { left: 0.0, top: std.num.max(1.0 - open, 0.0) * 10.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                let st = v.style(ui.Style { bg: .Some(s.look.raised), radius: 20.0, border_w: 1.0, border: .Some(s.look.line), opacity: std.num.min(open, 1.0), group_opacity: true })
-                v.row("in", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0, style: st, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
-                    volume_slider(s, mut v)
-                    let words = v.style(ui.Style { color: .Some(s.look.ink), font: ui.Font.sized(12.0, SEMI), text_align: .Some(.Right) })
-                    v.text_box("n", "${(s.playing.volume * 100.0 + 0.5).to_u64()} %", .Fill, .Fixed { pt: 17.0 }, words)
-                }
+/// The share the volume is at, over its slider while it is pointed at or changes.
+pub fn volume_tip(s: State, mut v: ui.View<Msg>) {
+    let tools = ui.key("root").child("all").child("bar").child("tools")
+    if !(s.volume_held || s.volume_moving || v.hover_within(tools.child("slider"))) { return }
+    // The slider ends before the audio button.
+    let right = BAR_RIGHT + 32.0 + (if s.bar_widths().0 < 200.0 { 0.0 } else { 4.0 })
+    let st = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("percent", ui.Box { h: .Fill, align: .End, justify: .End, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right, bottom: BAR_H - 14.0 } }) { mut v =>
+        v.row("over", ui.Box { w: .Fixed { pt: s.volume_w() }, justify: .Center }) { mut v =>
+            let box = v.style(ui.Style { bg: .Some(s.look.ink), radius: 8.0 })
+            v.row("in", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, style: box, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.text("n", "${(s.playing.volume * 100.0 + 0.5).to_u64()} %", text_style(mut v, s.look.bg, 12.0, SEMI))
             }
-            volume_wheel(mut v)
         }
     }
 }
 
-priv fn volume_slider(s: State, mut v: ui.View<Msg>) {
-    v.col("volume", ui.Box { w: .Fixed { pt: VOLUME_W }, h: .Fixed { pt: 24.0 } }) { mut v =>
-        v.on_drag { e => .Some(.VolumeDrag { to: (e.ratio_x() * VOLUME_W - KNOB) / (VOLUME_W - KNOB * 2.0), held: e.kind == .Start || e.kind == .Move }) }
-        v.describe_range(s.playing.volume, 0.0, 1.0, true, true)
-        v.describe(0, s.look.tr("Volume"))
-        let at = std.num.clamp(v.spring("at", s.playing.volume, motion.LEAD), 0.0, 1.0)
-        let grown = v.spring("grown", if s.volume_held { 1.0 } else { 0.0 }, motion.SNAP)
-        let look = s.look
-        v.canvas_static("c", ui.Size { w: VOLUME_W, h: 24.0 }) { mut c =>
-            let x = KNOB + at * (VOLUME_W - KNOB * 2.0)
-            capsule(mut c, Pen { k: 1.0, color: look.line }, 4.0, KNOB, 12.0, VOLUME_W - KNOB, 12.0)
-            if at > 0.0 { capsule(mut c, Pen { k: 1.0, color: look.accent }, 4.0, KNOB, 12.0, x, 12.0) }
-            disc(mut c, Pen { k: 1.0, color: look.ink }, x, 12.0, 5.5 + grown * 1.5)
-        }
-    }
+/// The room of a name in `by_line`, with what sets it apart from the next one.
+priv fn artist_w(mut v: ui.View<Msg>, text: str, size: f32) -> f32 { v.measure_text(text, ui.Font.sized(size, REGULAR)) + 4.0 }
+
+priv fn artists_w(mut v: ui.View<Msg>, t: model.Track, size: f32) -> f32 {
+    let all: f32 = 0.0
+    for i in 0..t.artists.len() { all += artist_w(mut v, if i + 1 < t.artists.len() { "${t.artists[i].name}," } else { t.artists[i].name }, size) }
+    all
 }
 
-/// Who plays it, which leads to the artist.
-pub fn by_line(mut v: ui.View<Msg>, look: Look, key: str, t: model.Track, color: ui.Color, size: f32) {
-    let link = v.style(ui.Style { hover_bg: .None, ..hit_style(look, .None, 4.0) })
-    v.row(key, ui.Box { style: link }) { mut v =>
-        if !t.artists.is_empty() && !t.artists[0].id.is_empty() { v.on_click(.Nav(.Artist(t.artists[0].id.clone()))) }
-        one(mut v, "a", t.by(), color, size)
+/// Who plays it, in `room` points: each name leads to its artist.
+pub fn by_line(mut v: ui.View<Msg>, look: Look, key: str, t: model.Track, color: ui.Color, size: f32, room: f32) {
+    v.row(key, ui.Box { w: .Fixed { pt: room } }) { mut v =>
+        let left = room
+        for i in 0..t.artists.len() {
+            let a = t.artists[i]
+            let last = i + 1 == t.artists.len()
+            let text = if last { a.name.clone() } else { "${a.name}," }
+            let w = artist_w(mut v, text, size)
+            // The next one would not fit, nor enough of it to be read: this one says that there are more.
+            let full = !last && left - w < std.num.min(artist_w(mut v, t.artists[i + 1].name, size), 28.0)
+            if full { text = "$text …"; w = artist_w(mut v, text, size) }
+            let link = v.style(ui.Style { hover_bg: .None, ..hit_style(look, .None, 4.0) })
+            v.row_ix(i, ui.Box { w: .Fixed { pt: std.num.min(w, left) }, style: link }) { mut v =>
+                if !a.id.is_empty() { v.on_click(.Nav(.Artist(a.id.clone()))) }
+                one(mut v, "a", text, color, size)
+            }
+            if full { break }
+            left -= w
+        }
     }
 }
 
@@ -140,30 +172,31 @@ pub fn add_button(mut v: ui.View<Msg>, look: Look, t: model.Track) {
     icon_at(mut v, look, "add", look.tr("Add to a playlist"), .Plus, .AddTo { what: .Song(t.clone()), x: 0.0, y: 0.0 })
 }
 
-pub fn dots_button(mut v: ui.View<Msg>, look: Look, t: model.Track) {
-    icon_at(mut v, look, "dots", look.tr("More options"), .Dots, .Song { track: t.clone(), x: 0.0, y: 0.0 })
+pub fn dots_button(mut v: ui.View<Msg>, look: Look, t: model.Track, row: Option<u64> = .None) {
+    icon_at(mut v, look, "dots", look.tr("More options"), .Dots, .Song { track: t.clone(), x: 0.0, y: 0.0 }, 32.0, row)
 }
 
 /// Opens a list beside itself; from the keyboard, in the middle of the window.
-priv fn icon_at(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, move over: Over, side: f32 = 32.0) {
+priv fn icon_at(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, move over: Over, side: f32 = 32.0, row: Option<u64> = .None) {
     let st = v.style(hit_style(look, .None, side / 2.0))
     v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: st }) { mut v =>
-        opens(mut v, label, over)
+        opens(mut v, look, label, over)
         draw_icon(mut v, "i", icon, if side > 32.0 { 24.0 } else { 18.0 }, look.ink)
     }
-    hint(mut v, key, label)
+    hint(mut v, key, label, row)
 }
 
 /// Makes the box it is in open `over` under itself.
-priv fn opens(mut v: ui.View<Msg>, label: str, over: Over) {
+priv fn opens(mut v: ui.View<Msg>, look: Look, label: str, over: Over) {
     // The pointer's press says where the button is; the keyboard's does not.
-    v.on_drag { e => if e.kind is .End && e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h { .Some(.Over(over.beside(e.rect.x + e.rect.w / 2.0, e.rect.y + e.rect.h))) } else { .None } }
+    v.on_drag { e => if e.kind is .End && e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h { .Some(.Over(over.beside(e.rect.x, e.rect.y + e.rect.h))) } else { .None } }
+    space_key(mut v, look, v.scope_id(), .Over(over.clone()))
     v.on_click(.Over(over.clone()))
     v.describe_click_label(label)
 }
 
-pub fn love_button(mut v: ui.View<Msg>, look: Look, t: model.Track) {
+pub fn love_button(mut v: ui.View<Msg>, look: Look, t: model.Track, row: Option<u64> = .None) {
     let heart: Icon = if t.loved { .HeartFull } else { .Heart }
     let label = look.tr(if t.loved { "Remove from favorites" } else { "Add to favorites" })
-    icon_button(mut v, look, "love", label, heart, if t.loved { look.ember } else { look.ink }, .Love { track: t.id.clone(), on: !t.loved })
+    icon_button(mut v, look, "love", label, heart, if t.loved { look.ember } else { look.ink }, .Love { track: t.id.clone(), on: !t.loved }, row)
 }

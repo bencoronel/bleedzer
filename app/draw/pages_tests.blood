@@ -1,0 +1,78 @@
+namespace bleedzer.render
+
+/// The page's column, where the lists stand.
+priv fn pages_page_id() -> ui.Id { ui.key("root").child("all").child("top").child("main").child("body").child("list") }
+
+priv fn pages_sized(name: str, width: f32, height: f32, queue: bool) -> bleedzer.State {
+    let s = scene(name)
+    s.width = width
+    s.height = height
+    s.queue_open = queue
+    s
+}
+
+priv fn pages_drawn(mut s: bleedzer.State) -> ui.Scene<bleedzer.Msg> {
+    let w = ui.Scene.open<bleedzer.Msg>(1024, s.width, s.height)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    w
+}
+
+test "a high window shows seven songs under the heading, a low one three, with the queue open too" {
+    for name in ["loved", "playlist", "album", "show", "history"] {
+        for queue in [false, true] {
+            let s = pages_sized(name, 1280.0, 820.0, queue)
+            assert s.list_view().0 - s.head_h() >= bleedzer.TRACK_H * 7.0
+            let s = pages_sized(name, 960.0, 620.0, queue)
+            assert s.list_view().0 - s.head_h() >= bleedzer.TRACK_H * 3.0
+        }
+    }
+}
+
+test "the rows start where the height of the heading says" {
+    for name in ["loved", "playlist", "show", "history", "taste", "searchsongs"] {
+        for queue in [false, true] {
+            let s = pages_sized(name, 960.0, 620.0, queue)
+            let w = pages_drawn(mut s)
+            let .Some(r) = w.rect_of(pages_page_id().index(1)) else { assert false; return }
+            assert (r.y - (bleedzer.TOP_H + s.head_h())).abs() < 0.5
+        }
+    }
+}
+
+test "the names of the columns stay at the top once the heading is gone, and cover no row's menu" {
+    let s = pages_sized("loved", 1280.0, 820.0, false)
+    s.scroll = s.head_h() + bleedzer.TRACK_H * 4.0
+    let w = pages_drawn(mut s)
+    let .Some(r) = w.rect_of(pages_page_id().child("columns")) else { assert false; return }
+    assert (r.y - bleedzer.TOP_H).abs() < 0.5 && r.h == bleedzer.STICKY_H
+    bleedzer.on(mut s, .RightAt { x: 600.0, y: bleedzer.TOP_H + 10.0 }, mut ui.Cmds.new())
+    assert s.over is .Nothing
+    bleedzer.on(mut s, .RightAt { x: 600.0, y: bleedzer.TOP_H + bleedzer.STICKY_H + 10.0 }, mut ui.Cmds.new())
+    assert s.over is .Song { .. }
+}
+
+test "a narrowing page drops the date, then the album, then the artist" {
+    let names = pages_page_id().child("head").child("columns").child("names")
+    let cases: Vec<(f32, u64)> = [(1280.0, 3), (1100.0, 2), (940.0, 1), (740.0, 0)]
+    for (width, shown) in cases {
+        let s = pages_sized("loved", width, 820.0, false)
+        let w = pages_drawn(mut s)
+        assert w.rect_of(names.child("a")).is_some() == (shown >= 1)
+        assert w.rect_of(names.child("b")).is_some() == (shown >= 2)
+        assert w.rect_of(names.child("c")).is_some() == (shown >= 3)
+    }
+}
+
+test "a right press on a card opens its menu at the pointer" {
+    let s = pages_sized("albums", 1280.0, 820.0, false)
+    let w = pages_drawn(mut s)
+    let sh = ui.FakeShell {}
+    let .Some(r) = w.rect_of(pages_page_id().index(1).child("card").index(0)) else { assert false; return }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h - 20.0)
+    mouse(mut s, mut w, mut sh, .Move { x, y }, 1, .Left, ui.Mods {}, 10)
+    mouse(mut s, mut w, mut sh, .Down { x, y }, 2, .Right, ui.Mods {}, 20)
+    assert s.over is .Card { .. }
+}

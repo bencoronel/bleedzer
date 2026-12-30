@@ -1,0 +1,44 @@
+/// Narrow pages, the foot of a list under the bar of picked songs, and the queue's heading.
+namespace bleedzer.render
+
+priv fn narrow_sized(name: str, width: f32, height: f32) -> bleedzer.State {
+    let s = scene(name)
+    s.width = width
+    s.height = height
+    s.queue_open = true
+    s
+}
+
+priv fn narrow_drawn(mut s: bleedzer.State) -> ui.Scene<bleedzer.Msg> {
+    let w = ui.Scene.open<bleedzer.Msg>(1024, s.width, s.height)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    w
+}
+
+test "in a narrow page the name of a song keeps 150 points, favourite or not" {
+    for name in ["playlist", "loved", "history", "taste", "album"] {
+        let s = narrow_sized(name, 960.0, 620.0)
+        assert s.narrow()
+        let w = narrow_drawn(mut s)
+        let seen: u64 = 0
+        for i in 0..s.rows() {
+            if s.heading(i).is_some() { continue }
+            let .Some(r) = w.rect_of(bleedzer.page_row_id(s, s.row_at(i)).child("t")) else { continue }
+            assert r.w >= 150.0
+            seen += 1
+        }
+        assert seen > 0
+    }
+}
+
+test "the bar of picked songs does not hide the last row of a list" {
+    let s = narrow_sized("playlist", 960.0, 620.0)
+    s.picked = [0, 1]
+    s.scroll = s.max_scroll()
+    let w = narrow_drawn(mut s)
+    let .Some(r) = w.rect_of(bleedzer.page_row_id(s, s.rows() - 1)) else { assert false; return }
+    assert r.y + r.h <= s.height - bleedzer.BAR_H - s.picked_h()
+}

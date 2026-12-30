@@ -1,0 +1,164 @@
+/// Songs on a page: picking, the keys, carrying them and what a row shows.
+namespace bleedzer.render
+
+priv fn rows_do_(mut s: bleedzer.State, move m: bleedzer.Msg) { bleedzer.on(mut s, move m, mut ui.Cmds.new()) }
+
+priv fn rows_row(s: bleedzer.State, i: u64) -> ui.Id { bleedzer.page_row_id(s, i) }
+
+test "shift picks in the order listed, Ctrl+A picks all, Escape and a change of order clear" {
+    let s = scene("loved")
+    rows_do_(mut s, .Sort(.Song))
+    let all = s.listed()
+    rows_do_(mut s, .PickRow { row: all[1], more: false, range: false })
+    rows_do_(mut s, .PickRow { row: all[3], more: false, range: true })
+    assert s.picked == [all[1], all[2], all[3]]
+    rows_do_(mut s, .Sort(.Song))
+    assert s.picked.is_empty()
+    // All of the list is here.
+    if std.mem.replace(mut s.page, .None) is .Some(page) { page.total = page.tracks.len(); s.page = .Some(move page) }
+    press(mut s, .Char { ch: 'a' }, ui.Mods { cmd: true }, .None)
+    assert s.picked.len() == s.rows()
+    rows_do_(mut s, .Escape)
+    assert s.picked.is_empty()
+    rows_do_(mut s, .PickAll)
+    rows_do_(mut s, .Filter("a"))
+    assert s.picked.is_empty()
+    // In a field, Ctrl+A is of its text.
+    press(mut s, .Char { ch: 'a' }, ui.Mods { cmd: true }, .Some(bleedzer.search_id()))
+    assert s.picked.is_empty()
+}
+
+/// A window that is kept between events, so that the focus is where the app put it.
+priv fn rows_open(s: bleedzer.State) -> ui.Scene<bleedzer.Msg> {
+    let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 820.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    w
+}
+
+priv fn rows_key(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, k: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    let sh = ui.FakeShell {}
+    w.input_with(mut s, .Key { key: k, mods }, bleedzer.draw, { mut a, move m, move cmds =>
+        bleedzer.on(mut a, move m, mut cmds)
+        cmds
+    })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+}
+
+test "on the focused row the arrows move the pick, and Enter plays what is picked" {
+    let s = scene("loved")
+    let w = rows_open(s)
+    let sh = ui.FakeShell {}
+    rows_click(mut s, mut w, mut sh, rows_row(s, 0).child("t"), 1)
+    assert s.picked == [0] && w.focused() == rows_row(s, 0)
+    rows_key(mut s, mut w, .Down)
+    assert s.picked == [1] && w.focused() == rows_row(s, 1)
+    rows_key(mut s, mut w, .Down, ui.Mods { shift: true })
+    assert s.picked == [1, 2]
+    s.out = []
+    rows_key(mut s, mut w, .Enter)
+    assert s.out.any({ o => if o is .Deck(.Play { tracks, at: 0, .. }) { tracks.len() == 2 } else { false } })
+    rows_key(mut s, mut w, .End)
+    assert s.picked == [s.rows() - 1] && s.scroll > 0.0 && w.focused() == rows_row(s, s.rows() - 1)
+}
+
+test "Alt and the arrows move the picked songs of one's own playlist, and Delete takes them out in one go" {
+    let s = scene("playlist")
+    let ids = ids_of(s)
+    let w = rows_open(s)
+    let sh = ui.FakeShell {}
+    rows_click(mut s, mut w, mut sh, rows_row(s, 1).child("t"), 1)
+    rows_key(mut s, mut w, .Down, ui.Mods { shift: true })
+    assert s.picked == [1, 2]
+    rows_key(mut s, mut w, .Down, ui.Mods { opt: true })
+    assert ids_of(s)[1] == ids[3] && ids_of(s)[2] == ids[1] && ids_of(s)[3] == ids[2] && s.picked == [2, 3]
+    rows_key(mut s, mut w, .Up, ui.Mods { opt: true })
+    assert ids_of(s)[1] == ids[1] && s.picked == [1, 2]
+    s.out = []
+    rows_key(mut s, mut w, .Delete)
+    assert s.picked.is_empty() && !ids_of(s).contains(ids[1]) && !ids_of(s).contains(ids[2])
+    assert s.out.len() >= 1 && s.out[0] is .Ask(.RemoveFrom { .. })
+    assert if s.undo is .Some(.Songs { was, .. }) { was.len() == 2 && was[0].0 == 1 && was[1].1.id == ids[2] } else { false }
+    assert !s.toast.is_empty()
+}
+
+test "a list that is not one's own is not touched by Delete or Alt" {
+    let s = scene("album")
+    let ids = ids_of(s)
+    rows_do_(mut s, .PickAll)
+    rows_do_(mut s, .DropPicked)
+    rows_do_(mut s, .MovePicked(1))
+    assert ids_of(s) == ids && s.out.is_empty()
+}
+
+test "songs that leave the page leave the pick" {
+    let s = scene("playlist")
+    rows_do_(mut s, .PickRow { row: 2, more: false, range: false })
+    let .Some(p) = s.page else { assert false; return }
+    let page = p.clone()
+    page.tracks = page.tracks.slice(1, page.tracks.len())
+    s.hear(.Here(page))
+    assert s.picked.is_empty()
+}
+
+test "a carried row takes all that is picked: to the queue, and nowhere else from a list of others" {
+    let s = scene("album")
+    s.queue_open = true
+    rows_do_(mut s, .PickRow { row: 0, more: false, range: false })
+    rows_do_(mut s, .PickRow { row: 1, more: true, range: false })
+    s.out = []
+    rows_do_(mut s, .Drag { row: 0, x: 600.0, y: 500.0, queue: false })
+    rows_do_(mut s, .Drop)
+    assert s.out.is_empty() && s.picked == [0, 1]
+    rows_do_(mut s, .Drag { row: 0, x: s.width - 100.0, y: 500.0, queue: false })
+    assert frame(s) > 0
+    rows_do_(mut s, .Drop)
+    assert s.out.any({ o => if o is .Deck(.AddAll { tracks, next: false }) { tracks.len() == 2 } else { false } })
+    rows_do_(mut s, .Drag { row: 3, x: 600.0, y: 500.0, queue: false })
+    assert s.picked == [3]
+}
+
+test "picked songs of one's own playlist are reordered together by dragging one" {
+    let s = scene("playlist")
+    let ids = ids_of(s)
+    rows_do_(mut s, .PickRow { row: 0, more: false, range: false })
+    rows_do_(mut s, .PickRow { row: 2, more: true, range: false })
+    drag_by(mut s, rows_row(s, 0).child("t"), 144.0, 0)
+    let now = ids_of(s)
+    assert now[0] == ids[1] && now[1] == ids[3] && now[2] == ids[0] && now[3] == ids[2] && s.unsettled == 1
+}
+
+/// A press and release at the middle of what `id` names, with the pointer there first.
+priv fn rows_click(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, mut sh: ui.FakeShell, id: ui.Id, serial: u64) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w.min(16.0) / 2.0, r.y + r.h / 2.0)
+    let none = ui.Mods {}
+    mouse(mut s, mut w, mut sh, .Move { x, y }, 0, .Left, none, serial * 1000)
+    mouse(mut s, mut w, mut sh, .Down { x, y }, serial, .Left, none, serial * 1000 + 10)
+    mouse(mut s, mut w, mut sh, .Up { x, y }, serial, .Left, none, serial * 1000 + 50)
+}
+
+test "a row shows its buttons under the pointer, over its plain part the pointer is an arrow, and its links still lead" {
+    let s = scene("loved")
+    let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 820.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    let acts = rows_row(s, 0).child("acts")
+    assert w.rect_of(acts.child("dots")).is_none()
+    let .Some(r) = w.rect_of(rows_row(s, 0).child("t")) else { assert false; return }
+    mouse(mut s, mut w, mut sh, .Move { x: r.x + 4.0, y: r.y + 4.0 }, 0, .Left, ui.Mods {}, 100)
+    let shown = std.sync.Atomic.new(ui.PointerCursor.Pointer.raw())
+    w.input_with(mut s, .Move { x: r.x + 6.0, y: r.y + 6.0 }, { st, mut v => shown.store(bleedzer.draw_all(st, mut v).raw(), .Relaxed) }, { mut a, move m, move cmds =>
+        bleedzer.on(mut a, move m, mut cmds)
+        cmds
+    })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { st, mut v => shown.store(bleedzer.draw_all(st, mut v).raw(), .Relaxed) })
+    assert ui.PointerCursor.from_raw(shown.load(.Relaxed)) == .Some(.Default)
+    assert w.rect_of(acts.child("dots")).is_some()
+    rows_click(mut s, mut w, mut sh, acts.child("dots"), 2)
+    assert s.over is .Song { .. }
+    rows_do_(mut s, .Over(.Nothing))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    rows_click(mut s, mut w, mut sh, rows_row(s, 0).child("al"), 3)
+    assert s.place is .Album(_)
+}

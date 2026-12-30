@@ -215,11 +215,11 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
                 s.hear(.Records { artist: id.clone(), albums: [made_record(n + i) for i in 0..20] })
             }
             .Words(track) => s.hear(.Words { track, words: pretend_words() })
-            .Love { track: _, on } => s.hear(.Done(if on { "Added to favorites" } else { "Removed from favorites" }))
+            .Love { track, on } => s.hear(.LoveSent { track, on })
             .Save { on, .. } => s.hear(.Done(if on { "Saved to your library" } else { "Removed from your library" }))
             .NewPlaylist { .. } => s.hear(.Done("Playlist created"))
             .AddTo { .. } => s.hear(.Done("Added to playlist"))
-            .MoveSong { .. } => s.hear(.Moved)
+            .MoveSongs { .. } => s.hear(.Moved)
             .RemoveFrom { .. } => s.hear(.Done("Removed from the list"))
             .EditPlaylist { .. } => s.hear(.Done("Playlist updated"))
             .DeletePlaylist(id) => { s.hear(.Done("Playlist deleted")); s.hear(.Deleted(id.clone())) }
@@ -256,6 +256,7 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
             }
             // The window moved it already.
             .Move { .. } => s.told(.Queue { tracks: s.queue.clone(), at: s.queue_at })
+            .PutBack { tracks, at } => s.told(.Queue { tracks: tracks.clone(), at })
             .Clear => if s.queue_at < s.queue.len() { s.told(.Queue { tracks: [s.queue[s.queue_at].clone()], at: 0 }) }
         }
     }

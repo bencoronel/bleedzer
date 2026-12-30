@@ -1,0 +1,36 @@
+namespace bleedzer.render
+
+priv fn skeleton_top(name: str, width: f32, queue: bool, at: fn() -> ui.Id) -> f32 {
+    let s = scene(name)
+    s.width = width
+    s.height = 820.0
+    s.queue_open = queue
+    let w = ui.Scene.open<bleedzer.Msg>(2048, s.width, s.height)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw) }
+    if w.rect_of(at()) is .Some(r) { r.y } else { -1.0 }
+}
+
+priv fn skeleton_main() -> ui.Id { ui.key("root").child("all").child("top").child("main") }
+priv fn skeleton_in() -> ui.Id { skeleton_main().child("waits").child("in") }
+
+test "what stands in for a page that loads has its first row where the page will" {
+    for (width, queue) in [(1280.0f32, false), (960.0f32, false), (960.0f32, true)] {
+        // The recommendations have a date first.
+        for name in ["loved", "playlist", "album", "show", "history", "taste"] {
+            let real = skeleton_top(name, width, queue, { => skeleton_main().child("body").child("list").index(2) })
+            let bones = skeleton_top("wait_$name", width, queue, { => skeleton_in().child("list").child("r1") })
+            assert real > 0.0 && (real - bones).abs() < 1.0
+        }
+        for name in ["albums", "artists", "playlists", "podcasts", "me", "tasteartists"] {
+            let real = skeleton_top(name, width, queue, { => skeleton_main().child("body").child("list").index(1) })
+            let bones = skeleton_top("wait_$name", width, queue, { => skeleton_in().child("list").child("l0") })
+            assert real > 0.0 && (real - bones).abs() < 1.0
+        }
+        let real = skeleton_top("artist", width, queue, { => skeleton_main().child("shelves").child("list").child("all").child("songs").child("rows") })
+        let bones = skeleton_top("wait_artist", width, queue, { => skeleton_in().child("songs").child("rows") })
+        assert real > 0.0 && (real - bones).abs() < 4.0
+    }
+    for name in ["wait_home", "wait_search", "wait_explore"] { assert frame(scene(name)) > 40 }
+}

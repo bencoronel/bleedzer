@@ -1,0 +1,179 @@
+namespace bleedzer.render
+
+priv fn side_send(mut s: bleedzer.State, move m: bleedzer.Msg) { bleedzer.on(mut s, move m, mut ui.Cmds.new()) }
+
+priv fn side_side_id() -> ui.Id { ui.key("root").child("all").child("top").child("side") }
+priv fn side_strip_id() -> ui.Id { ui.key("root").child("all").child("top").child("main").child("strip") }
+priv fn side_grip() -> ui.Id { ui.key("root").child("edge").child("grip") }
+
+priv fn side_middle(w: ui.Scene<bleedzer.Msg>, id: ui.Id) -> (f32, f32) { w.rect_of(id).map { move r => (r.x + r.w / 2.0, r.y + r.h / 2.0) } ?? (0.0, 0.0) }
+
+priv fn side_drawn(s: bleedzer.State) -> ui.Scene<bleedzer.Msg> {
+    let w = ui.Scene.open<bleedzer.Msg>(1024, s.width, s.height)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
+    w
+}
+
+test "back keeps the way forward, until one goes somewhere else" {
+    let s = scene("home")
+    side_send(mut s, .Nav(.Loved))
+    answer_all(mut s)
+    s.scroll = 90.0
+    side_send(mut s, .Nav(.Albums))
+    side_send(mut s, .Back)
+    assert s.place == .Loved && s.scroll == 90.0 && s.ahead.len() == 1
+    side_send(mut s, .Back)
+    assert s.place == .Home && s.ahead.len() == 2
+    side_send(mut s, .Forward)
+    assert s.place == .Loved && s.scroll == 90.0 && s.back.len() == 1
+    // To where one already is nothing is new.
+    side_send(mut s, .Nav(.Loved))
+    assert s.ahead.len() == 1
+    side_send(mut s, .Nav(.Artists))
+    assert s.ahead.is_empty()
+    side_send(mut s, .Forward)
+    assert s.place == .Artists
+    press(mut s, .Left, ui.Mods { opt: true }, .None)
+    assert s.place == .Loved
+    press(mut s, .Right, ui.Mods { opt: true }, .None)
+    assert s.place == .Artists
+    press(mut s, .Char { ch: 'b' }, ui.Mods { cmd: true }, .None)
+    assert s.folded
+}
+
+test "the edge of the sidebar stays within its widths, folds far to the left and comes back" {
+    let s = scene("home")
+    side_send(mut s, .SideEdge { x: 1000.0, held: true })
+    assert s.side_wide == bleedzer.SIDE_MAX && s.side_held
+    side_send(mut s, .SideEdge { x: 150.0, held: true })
+    assert s.side_wide == bleedzer.SIDE_MIN && !s.folded
+    side_send(mut s, .SideEdge { x: 40.0, held: true })
+    assert s.folded && s.side_w() == bleedzer.FOLDED_W
+    side_send(mut s, .SideEdge { x: 300.0, held: true })
+    assert !s.folded && s.side_wide == 300.0
+    side_send(mut s, .SideEdge { x: -1.0, held: false })
+    assert !s.side_held && s.side_wide == 300.0
+}
+
+test "the edge is dragged with the pointer and moved with the arrows, and a double press resets it" {
+    let s = scene("home")
+    let w = side_drawn(s)
+    let sh = ui.FakeShell {}
+    let .Some(r) = w.rect_of(side_grip()) else { assert false; return }
+    let (x, y) = (r.x + 3.0, 300.0f32)
+    mouse(mut s, mut w, mut sh, .Down { x, y }, 1, .Left, ui.Mods {}, 1000)
+    assert s.side_held && s.side_wide == bleedzer.SIDEBAR_W
+    mouse(mut s, mut w, mut sh, .Move { x: 320.0, y }, 1, .Left, ui.Mods {}, 1100)
+    // No spring while held.
+    assert s.side_wide == 320.0 && (w.rect_of(side_side_id()).map { move r => r.w } ?? 0.0) == 320.0
+    mouse(mut s, mut w, mut sh, .Up { x: 320.0, y }, 1, .Left, ui.Mods {}, 1200)
+    assert !s.side_held
+    assert s.side_wide == 320.0
+    let at: f32 = 320.0
+    for i in 0..2 {
+        mouse(mut s, mut w, mut sh, .Down { x: at, y }, 2 + i, .Left, ui.Mods {}, 3000 + i * 100)
+        mouse(mut s, mut w, mut sh, .Up { x: at, y }, 2 + i, .Left, ui.Mods {}, 3050 + i * 100)
+    }
+    assert s.side_wide == bleedzer.SIDEBAR_W && !s.side_held
+    // The edge is too thin for `press`, which misses it by its margin.
+    let keys: Vec<ui.Input> = [.Focus { id: side_grip() }, .Key { key: .Right, mods: ui.Mods {} }, .Key { key: .Left, mods: ui.Mods {} }]
+    let wide: Vec<f32> = []
+    for e in keys {
+        w.input_with(mut s, e.clone(), bleedzer.draw, { mut a, move m, move cmds =>
+            bleedzer.on(mut a, move m, mut cmds)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+        wide.push(s.side_wide)
+    }
+    assert wide[1] == bleedzer.SIDEBAR_W + 16.0 && wide[2] == bleedzer.SIDEBAR_W
+    assert pointer_at("home", side_grip()) == .Some(.ResizeEW)
+}
+
+test "the edge does not take the thumb of the scroll bar" {
+    let s = scene("home")
+    s.height = 620.0
+    s.side_moving = true
+    let w = side_drawn(s)
+    let .Some(t) = w.rect_of(side_side_id().child("all").child("over").child("bar").child("thumb")) else { assert false; return }
+    let .Some(g) = w.rect_of(side_grip()) else { assert false; return }
+    assert t.x + t.w <= g.x
+}
+
+test "the row found at a point is the one drawn there, also scrolled, folded and shut" {
+    for (scroll, folded, shut) in [(0.0f32, false, false), (9000.0, false, false), (0.0, true, false), (9000.0, false, true)] {
+        let s = scene("home")
+        s.height = 900.0
+        s.folded = folded
+        s.shut_quick = shut
+        s.side_scroll = scroll
+        let w = side_drawn(s)
+        let list = side_side_id().child("all").child("list")
+        let (x, y) = side_middle(w, side_side_id().child("top").child("explore"))
+        assert s.side_at(x, y) == .Some(.Nav(.Channel("channels/explore")))
+        let under_head = bleedzer.SIDE_TOP + bleedzer.SIDE_HEAD_H
+        let seen: u64 = 0
+        let rows: Vec<(ui.Id, bleedzer.SideRow)> = [(list.child("library").child("loved"), .Nav(.Loved)), (list.child("library").child("history"), .Nav(.History)), (list.child("quick").child("q0"), .Pin(0)), (list.child("mine").child("loved2"), .List(0)), (list.child("mine").child("p0"), .List(1)), (list.child("mine").child("p2"), .List(3))]
+        for (id, row) in rows {
+            let (x, y) = side_middle(w, id)
+            if y > under_head && y < s.height - bleedzer.BAR_H { seen += 1; assert s.side_at(x, y) == .Some(row.clone()) }
+        }
+        assert seen > 0
+    }
+    let s = scene("home")
+    let w = side_drawn(s)
+    let mine = side_side_id().child("all").child("list").child("mine")
+    let .Some(r) = w.rect_of(mine.child("loved2")) else { assert false; return }
+    assert s.list_under(r.x + 20.0, r.y + 20.0) == .Some("")
+    let .Some(p) = w.rect_of(mine.child("p0")) else { assert false; return }
+    assert s.list_under(p.x + 20.0, p.y + 20.0).is_some() == s.mine[0].mine
+    assert s.list_under(600.0, p.y + 20.0) == .None
+}
+
+test "the right button on a row of the sidebar opens its menu" {
+    let s = scene("home")
+    let w = side_drawn(s)
+    let sh = ui.FakeShell {}
+    let list = side_side_id().child("all").child("list")
+    let rows = [side_side_id().child("top").child("home"), list.child("quick").child("q0"), list.child("mine").child("p0"), list.child("mine").child("loved2")]
+    for i in 0..rows.len() {
+        s.over = .Nothing
+        let .Some(r) = w.rect_of(rows[i]) else { assert false; return }
+        mouse(mut s, mut w, mut sh, .Down { x: r.x + 20.0, y: r.y + 10.0 }, i + 1, .Right, ui.Mods {}, 1000 + i * 1000)
+        mouse(mut s, mut w, mut sh, .Up { x: r.x + 20.0, y: r.y + 10.0 }, i + 1, .Right, ui.Mods {}, 1050 + i * 1000)
+        // Home has nothing to offer, and an empty menu must not stay open.
+        assert (s.over is .Card { .. }) == (i == 3)
+        assert (s.over is .PinMenu { .. }) == (i == 1)
+        assert (s.over is .ListMenu { .. }) == (i == 2)
+        s.over = .Nothing
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    }
+}
+
+test "the strip fits a narrow window with the queue open, and names the page once its heading is gone" {
+    for (guest, width) in [(false, 960.0f32), (false, 1280.0), (true, 960.0)] {
+        let s = scene(if guest { "guest" } else { "album" })
+        s.width = width
+        s.height = 620.0
+        s.queue_open = true
+        s.scroll = 700.0
+        let w = side_drawn(s)
+        let .Some(strip) = w.rect_of(side_strip_id()) else { assert false; return }
+        let last = if guest { "in" } else { "me" }
+        let ids = ["back", "forward", "find", "air", if guest { "settings" } else { "bell" }, last]
+        let end = strip.x
+        for k in ids {
+            let .Some(r) = w.rect_of(side_strip_id().child(k)) else { assert false; return }
+            assert r.x >= end - 0.5
+            end = r.x + r.w
+        }
+        assert end <= strip.x + strip.w + 0.5
+        if !guest { assert w.rect_of(side_strip_id().child("air").child("play")).is_some() }
+        assert w.rect_of(side_strip_id().child("air").child("t")).is_some() == (width > 1000.0)
+    }
+    let s = scene("album")
+    let w = side_drawn(s)
+    assert w.rect_of(side_strip_id().child("air").child("play")).is_none()
+}

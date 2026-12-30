@@ -224,10 +224,11 @@ test "a filter leaves only the rows that match, and each still plays its own son
 test "the queue scrolls to its last row" {
     let s = signed()
     s.told(.Queue { tracks: pretend_page(.Loved).tracks, at: 500 })
-    send(mut s, .Show(.Queue))
-    assert s.queue_part().first == 501
+    send(mut s, .ShowQueue)
+    // Only what is still to come is listed.
+    assert s.queue_part().first == 1 && s.next_row() == 501
     send(mut s, .QueueTo(1.0))
-    assert s.queue_part().end == 2001
+    assert s.queue_part().end == 1500
     let _ = sent(mut s)
     s.told(.Queue { tracks: [], at: 0 })
     let at = s.queue_part()
@@ -279,9 +280,9 @@ test "resetting the settings leaves the volume and the pins alone" {
     let s = signed()
     s.pins = [model.Card { place: .Flow, title: "Flow" }]
     s.playing.volume = 0.3
-    for m in [Msg.CloseToTray(true), Msg.StartInTray(true), Msg.Curve(2), Msg.Notifications(false), Msg.Quality(.Mp3_128)] { send(mut s, m.clone()) }
+    for m in [Msg.CloseToTray(true), Msg.StartInTray(true), Msg.Curve(2), Msg.Notifications(true), Msg.Quality(.Mp3_128)] { send(mut s, m.clone()) }
     send(mut s, .ResetSettings)
-    assert !s.close_to_tray && !s.start_in_tray && s.curve == 1 && !s.curve_own && s.notifications && s.quality == .Flac
+    assert !s.close_to_tray && !s.start_in_tray && s.curve == 1 && !s.curve_own && !s.notifications && s.quality == .Flac
     assert s.pins.len() == 1 && s.playing.volume == 0.3
 }
 
@@ -743,6 +744,27 @@ test "a lower plan caps what the player asks for, and not what was chosen" {
     assert asked_quality(mut s, .Flac) == .Some(.Mp3_128) && s.quality == .Mp3_128
 }
 
+test "choosing a quality does not ask for more than the plan has either, and says so" {
+    let s = State {}
+    assert asked_quality(mut s, .Mp3_320) == .Some(.Mp3_320)
+    s.out = []
+    send(mut s, .Quality(.Flac))
+    let asked: Option<model.Quality> = .None
+    for o in s.out { if o is .Deck(.Quality(q)) { asked = .Some(q) } }
+    assert asked == .Some(.Mp3_320) && s.quality == .Flac
+    assert s.rate_of(.Flac) == "FLAC • not in your plan" && s.rate_of(.Mp3_320) == "320 kb/s"
+}
+
+test "what plays says what it came as, not what was asked for" {
+    let s = signed()
+    assert s.sounds_as() == ""
+    let song = pretend_page(.Loved).tracks[0].clone()
+    s.told(.Now(model.Playing { track: .Some(song.clone()), format: "MP3_320" }))
+    assert s.quality == .Flac && s.sounds_as() == "320 kb/s"
+    s.told(.Now(model.Playing { track: .Some(song), preview: true }))
+    assert s.sounds_as() == "30 s PREVIEW"
+}
+
 /// The sign-in screen after a start without network.
 priv fn offline() -> State {
     let s = State {}
@@ -963,20 +985,59 @@ test "a new playlist starts with the song or the queue it was asked from, withou
     assert additions(mut s) == ["new Empty 0"]
 }
 
+test "a new playlist keeps the picked songs when the page changes while its name is written" {
+    let s = on_list()
+    send(mut s, .PickRow { row: 0, more: false, range: false })
+    send(mut s, .PickRow { row: 2, more: false, range: true })
+    send(mut s, .ListOf(.Picked))
+    send(mut s, .ListName("Party"))
+    let page = pretend_page(.Playlist("0"))
+    page.tracks = page.tracks.slice(1, page.tracks.len())
+    s.hear(.Here(page))
+    assert s.picked.is_empty()
+    send(mut s, .MakeList)
+    assert additions(mut s) == ["new Party 3"]
+}
+
+test "a page read before the last hearts were in shows them" {
+    let s = on_list()
+    let page = pretend_page(.Playlist("0"))
+    let t = page.tracks[0].clone()
+    send(mut s, .Love { track: t.id.clone(), on: !t.loved })
+    s.hear(.Here(page))
+    let .Some(p) = s.page else { assert false; return }
+    assert p.tracks[0].loved == !t.loved
+}
+
+test "many songs taken out and put back are one move for Deezer" {
+    let s = signed()
+    send(mut s, .Nav(.Playlist("0")))
+    s.hear(.Here(model.Page { place: .Playlist("0"), tracks: plain_songs(0, 50), total: 50, mine: true }))
+    s.picked = s.listed()
+    send(mut s, .DropPicked)
+    s.hear(.Done("Removed from the list"))
+    let _ = std.mem.replace(mut s.out, [])
+    send(mut s, .Undo)
+    assert s.tracks_shown() == 50 && s.unsettled == 1
+    let sizes: Vec<u64> = []
+    for o in s.out { if o is .Ask(.MoveSongs { moves, .. }) { sizes.push(moves.len()) } }
+    assert sizes == [50]
+}
+
 test "a row of the queue lands where it is dropped, and nowhere when it is let be" {
     let s = signed()
     s.told(.Queue { tracks: plain_songs(0, 10), at: 0 })
-    send(mut s, .Show(.Queue))
+    send(mut s, .ShowQueue)
     s.queue_scroll = 0.0
     let _ = sent(mut s)
-    send(mut s, .Drag { row: 1, x: 0.0, y: QUEUE_TOP + TRACK_H * 4.5 })
-    assert s.drop_at(s.drag ?? Drag { row: 0, x: 0.0, y: 0.0 }) == 4
+    send(mut s, .Drag { row: 1, x: 0.0, y: QUEUE_TOP + TRACK_H * 4.5, queue: true })
+    assert s.drop_at(s.drag ?? Drag { row: 0, x: 0.0, y: 0.0 }) == 5
     send(mut s, .Drop)
     let moved = false
-    for o in s.out { if o is .Deck(.Move { row, to }) { moved = row == 1 && to == 4 } }
+    for o in s.out { if o is .Deck(.Move { row, to }) { moved = row == 1 && to == 5 } }
     assert moved && s.drag.is_none()
     let _ = sent(mut s)
-    send(mut s, .Drag { row: 1, x: 0.0, y: 100000.0 })
+    send(mut s, .Drag { row: 1, x: 0.0, y: 100000.0, queue: true })
     assert s.drop_at(s.drag ?? Drag { row: 0, x: 0.0, y: 0.0 }) == 9
     send(mut s, .DragOff)
     send(mut s, .Drop)
@@ -1029,7 +1090,7 @@ test "a list read before its last move does not undo it" {
     send(mut s, .Nav(.Playlist("0")))
     let page = model.Page { place: .Playlist("0"), tracks: plain_songs(0, 4), total: 4, mine: true }
     s.hear(.Here(page.clone()))
-    send(mut s, .MoveRow { row: 3, to: 0 })
+    send(mut s, .MoveRow { row: 3, to: 0, queue: false })
     let moved = s.page.clone()
     assert moved != .Some(page.clone()) && s.unsettled == 1
     s.hear(.Here(page.clone()))
@@ -1063,8 +1124,8 @@ test "a move Deezer refuses before another brings the list again" {
     send(mut s, .Nav(.Playlist("0")))
     let page = model.Page { place: .Playlist("0"), tracks: plain_songs(0, 9), total: 9, mine: true }
     s.hear(.Here(page.clone()))
-    send(mut s, .MoveRow { row: 0, to: 3 })
-    send(mut s, .MoveRow { row: 8, to: 6 })
+    send(mut s, .MoveRow { row: 0, to: 3, queue: false })
+    send(mut s, .MoveRow { row: 8, to: 6, queue: false })
     s.hear(.Moved)
     s.hear(.Here(page.clone()))
     let _ = sent(mut s)
@@ -1080,4 +1141,40 @@ test "a session that cannot open lets go of the volume" {
     send(mut s, .VolumeDrag { to: 0.5, held: true })
     s.hear(.Offline("x"))
     assert !s.volume_held
+}
+
+test "Flow plays like a mix and leaves the page as it was" {
+    let s = signed()
+    send(mut s, .Nav(.Loved))
+    s.hear(.Here(model.Page { place: .Loved, tracks: songs(3), total: 3 }))
+    s.out = []
+    let visits = s.visits
+    send(mut s, .Nav(.Flow))
+    assert s.place == .Loved && s.page.is_some() && s.visits == visits && s.wait_to_play()
+    s.out = []
+    s.hear(.Here(model.Page { place: .Flow, tracks: songs(5), total: 5 }))
+    assert s.place == .Loved && !s.wait_to_play()
+    assert s.out.any({ o => o is .Deck(.Play { from, at, .. }) && from == .Some(.Flow) && at == 0 })
+    assert State.new(Settings { page: .Flow }).place == .Home
+}
+
+test "Ctrl+A on a long list picks nothing until all of it is here, and then everything" {
+    let s = partial(.Loved)
+    send(mut s, .PickAll)
+    assert s.picked.is_empty() && !s.toast.is_empty() && sent(mut s) == ["open 100"]
+    s.hear(.More { place: .Loved, from: 100, tracks: plain_songs(100, 100) })
+    assert s.picked.is_empty() && sent(mut s) == ["open 200"]
+    s.hear(.More { place: .Loved, from: 200, tracks: plain_songs(200, 100) })
+    assert s.picked.len() == 300 && !s.picking && s.picked_tracks().len() == 300
+    send(mut s, .Add { what: .Picked, to: .Last })
+    assert additions(mut s) == ["queue 300 false"]
+    // Escape lets it be, without leaving the page; a failure and another page do too.
+    for stop in 0u64..3 {
+        let s = partial(.Loved)
+        send(mut s, .PickAll)
+        if stop == 0 { send(mut s, .Escape); assert s.place == .Loved }
+        else if stop == 1 { s.hear(.Failed { place: .Some(.Loved), why: "no network" }) }
+        else { send(mut s, .Nav(.Home)) }
+        assert !s.picking && s.picked.is_empty()
+    }
 }

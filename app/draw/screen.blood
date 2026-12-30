@@ -18,6 +18,7 @@ pub fn draw_all(s: State, mut v: ui.View<Msg>) -> ui.PointerCursor {
                         strip(s, mut v)
                         page(s, mut v)
                     }
+                    if s.queue_open { queue(s, mut v) }
                 }
             } else {
                 full_screen(s, mut v)
@@ -25,20 +26,74 @@ pub fn draw_all(s: State, mut v: ui.View<Msg>) -> ui.PointerCursor {
             player_bar(s, mut v)
         }
         if s.screen == .SignIn { return }
+        side_edge(s, mut v)
+        picked_bar(s, mut v)
         floating(s, mut v)
         quick_tip(s, mut v)
         held_song(s, mut v)
-        volume_box(s, mut v)
+        volume_tip(s, mut v)
         toast(s, mut v)
         tip(s, mut v)
     }
+    if s.side_held { return .ResizeEW }
     let at = v.hovered()
     if at.is_none() { return .Default }
+    if at == edge_id() { return .ResizeEW }
     // What closes a menu at a press outside, and the box of the menu, take presses but are no buttons.
     for over in [ui.key("root").child("over"), ui.key("root").child("under").child("over")] { if at == over || at == over.child("sheet") { return .Default } }
     for f in fields() { if at == f { return .Text } }
     for w in wheeled() { if at == w { return .Default } }
+    // The two ends of the player bar take the right press and the wheel, and are no buttons.
+    let bar = ui.key("root").child("all").child("bar")
+    if at == bar.child("now") || at == bar.child("tools") { return .Default }
+    // A song of the queue is played with two presses: its row is no button.
+    if s.queue_open {
+        if at == ui.key("root").child("all").child("top").child("queue").child("now") { return .Default }
+        let part = s.queue_part()
+        for i in std.num.max(part.first, 1)..part.end { if at == grip_id(s.next_row() + i - 1) { return .Default } }
+    }
+    // A press on a row only picks it.
+    if s.panel == .Closed {
+        // In a long list, only those on screen: this runs on every frame.
+        let (first, end) = if s.layout() == .Tracks { s.visible(s.rows()) } else { (0u64, s.listed().len()) }
+        for i in first..end { if at == page_slot_id(s, i) && s.heading(i).is_none() { return .Default } }
+        // A dragged one may have been left behind by the scroll.
+        if s.drag is .Some(d) && !d.queue && at == page_row_id(s, d.row) { return .Default }
+    }
     .Pointer
+}
+
+/// What can be done with several picked songs, over the foot of the page.
+priv fn picked_bar(s: State, mut v: ui.View<Msg>) {
+    if s.panel != .Closed || s.picked.len() < 2 { return }
+    let .Some(p) = s.page else { return }
+    let st = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("picked", ui.Box { h: .Fill, align: .Center, justify: .End, style: st, pad: ui.Insets { left: s.side_w(), top: 0.0, right: s.queue_w(), bottom: BAR_H + 14.0 } }) { mut v =>
+        let box = v.style(ui.Style { bg: .Some(s.look.raised), radius: 14.0, border_w: 1.0, border: .Some(s.look.line), fade_enter: true })
+        v.row("in", ui.Box { w: .Hug, h: .Fixed { pt: 46.0 }, align: .Center, gap: 2.0, style: box, pad: ui.Insets { left: 16.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            v.text("n", count_of(s.look, s.picked.len()), text_style(mut v, s.look.ink, 14.0, BOLD))
+            v.spacer("air", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+            let songs: Adding = .Picked
+            // Beside the queue of a small window there is only room for pictures.
+            let tight = s.content_w() < 560.0
+            pick_action(mut v, s.look, "next", s.look.tr("Play next"), .Then, tight, .Add { what: songs.clone(), to: .Next })
+            pick_action(mut v, s.look, "last", s.look.tr("To the queue"), .Queue, tight, .Add { what: songs.clone(), to: .Last })
+            if s.account.is_some() {
+                // The menu opens over the bar.
+                let x = s.side_w() + s.content_w() / 2.0
+                pick_action(mut v, s.look, "add", s.look.tr("To a playlist…"), .Plus, tight, .Over(.AddTo { what: songs, x, y: s.height - BAR_H - 60.0 }))
+            }
+            if p.mine && p.place is .Playlist(_) { pick_action(mut v, s.look, "drop", s.look.tr("Remove"), .Trash, tight, .DropPicked) }
+            icon_button(mut v, s.look, "none", s.look.tr("Clear the selection"), .Close, s.look.ink, .PickNone)
+        }
+    }
+}
+
+priv fn pick_action(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, tight: bool, move msg: Msg) {
+    if tight { icon_button(mut v, look, key, label, icon, look.ink, msg); return }
+    let hit = ui.Style { hover_bg: .Some(look.line), ..hit_style(look, .Some(look.raised), 10.0) }
+    let st = v.style(ui.Style { color: .Some(look.ink), font: ui.Font.sized(13.0, SEMI), pad: ui.Insets.xy(11.0, 7.0), ..hit })
+    v.button_styled(key, label, st, msg)
 }
 
 /// What takes the wheel is under the pointer everywhere, and is no button.
@@ -48,18 +103,18 @@ priv fn wheeled() -> [ui.Id; 6] {
     let full = all.child("full").child("body")
     [
         all.child("top").child("side"), main.child("body").child("list"), main.child("shelves").child("list").child("all"), main.child("account").child("list").child("all")
-        full.child("next").child("rows").child("list"), full.child("words").child("plain").child("list").child("all")
+        all.child("top").child("queue").child("rows").child("list"), full.child("words").child("plain").child("list").child("all")
     ]
 }
 
 /// The places where one types.
-priv fn fields() -> [ui.Id; 10] {
+priv fn fields() -> [ui.Id; 12] {
     let all = ui.key("root").child("all")
     let dialog = ui.key("root").child("over").child("sheet").child("in")
     let main = all.child("top").child("main")
     let head = main.child("body").child("list").child("head")
     let who = main.child("account").child("list").child("all").child("in").child("who")
-    [search_id(), all.child("login").child("paste").child("arl"), dialog.child("name"), dialog.child("about"), curve_id(), head.child("acts").child("filter").child("f"), head.child("find").child("filter").child("f"), who.child("name").child("f"), who.child("born").child("f"), dialog.child("pick")]
+    [search_id(), all.child("login").child("paste").child("arl"), dialog.child("name"), dialog.child("about"), curve_id(), head.child("acts").child("filter").child("f"), head.child("hero").child("names").child("acts").child("filter").child("f"), head.child("find").child("filter").child("f"), head.child("title").child("find").child("filter").child("f"), who.child("name").child("f"), who.child("born").child("f"), dialog.child("pick")]
 }
 
 /// A focused text field takes these first, so they do not fire while typing.
@@ -72,19 +127,27 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: '+' }, ui.Mods { cmd: true, shift: true }, .Zoom(.In))
     v.key(.Char { ch: '-' }, ctrl, .Zoom(.Out))
     v.key(.Char { ch: '0' }, ctrl, .Zoom(.Reset))
-    if s.screen == .SignIn { return }
+    // With something floating, what is behind does not answer to keys.
+    if s.screen == .SignIn || !(s.over is .Nothing) { return }
+    v.key(.Char { ch: '?' }, none, .Over(.Keys))
+    v.key(.Char { ch: '?' }, ui.Mods { shift: true }, .Over(.Keys))
+    if s.account.is_some() { v.key(.Char { ch: 'n' }, ctrl, .Over(.NewList)) }
     v.key(.Space, none, .Toggle)
+    v.key(.Char { ch: 'z' }, ctrl, .Undo)
     v.key(.Left, ctrl, .Previous)
     v.key(.Right, ctrl, .Next)
     v.key(.Left, none, .SeekBy(-5000))
     v.key(.Right, none, .SeekBy(5000))
     v.key(.Up, ctrl, .VolumeBy(0.05))
     v.key(.Down, ctrl, .VolumeBy(-0.05))
+    v.key(.Char { ch: 'b' }, ctrl, .Fold)
+    v.key(.Left, ui.Mods { opt: true }, .Back)
+    v.key(.Right, ui.Mods { opt: true }, .Forward)
     v.key(.Char { ch: 'k' }, ctrl, .SearchKey)
     v.key(.Char { ch: ',' }, ctrl, .Nav(.Account))
     v.key(.Char { ch: '/' }, none, .SearchKey)
     v.key(.Char { ch: 'l' }, none, .Show(.Words))
-    v.key(.Char { ch: 'q' }, none, .Show(.Queue))
+    v.key(.Char { ch: 'q' }, none, .ShowQueue)
     v.key(.Char { ch: 's' }, none, .Shuffle)
     v.key(.Char { ch: 'r' }, none, .Repeat)
     v.key(.Char { ch: 'm' }, none, .Mute)
@@ -93,6 +156,10 @@ priv fn shortcuts(s: State, mut v: ui.View<Msg>) {
     v.key(.PageUp, none, .ScrollBy(-view))
     v.key(.Home, none, .ScrollTo(0.0))
     v.key(.End, none, .ScrollTo(1.0))
+    // Not while a menu or the words are over the songs.
+    if !(s.over is .Nothing) || s.panel != .Closed { return }
+    v.key(.Char { ch: 'a' }, ctrl, .PickAll)
+    if !s.picked.is_empty() { v.key(.Delete, none, .DropPicked) }
 }
 
 priv fn sign_in(s: State, mut v: ui.View<Msg>) {
@@ -139,68 +206,86 @@ pub fn field_style(mut v: ui.View<Msg>, look: Look, empty: bool) -> ui.StyleId {
     })
 }
 
+/// Songs held over this row would be dropped on it.
+priv fn dropping(s: State, move row: SideRow) -> bool {
+    let .Some(d) = s.drag else { return false }
+    s.side_at(d.x, d.y) == .Some(row) && s.list_under(d.x, d.y).is_some()
+}
+
+priv fn side_style(mut v: ui.View<Msg>, look: Look, raised: bool, drop: bool) -> ui.StyleId {
+    let base = hit_style(look, if raised || drop { .Some(look.raised) } else { .None }, 10.0)
+    v.style(ui.Style { border: .Some(if drop { look.accent } else { ui.Color.clear() }), ..base })
+}
+
 /// A place of the sidebar: only its picture when that is folded.
-priv fn nav(s: State, mut v: ui.View<Msg>, key: str, label: str, icon: Icon, full: Icon, move place: model.Place) {
+priv fn nav(s: State, mut v: ui.View<Msg>, key: str, icon: Icon, full: Icon, move place: model.Place) {
+    let label = nav_name(s.look, place)
     let here = s.place == place
-    let st = v.style(hit_style(s.look, if here { .Some(s.look.raised) } else { .None }, 14.0))
-    v.row(key, ui.Box { h: .Fixed { pt: NAV_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, gap: 10.0, style: st, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+    let over = v.hover_within(v.scope_id().child(key))
+    let st = side_style(mut v, s.look, here, dropping(s, .Nav(place.clone())))
+    v.row(key, ui.Box { h: .Fixed { pt: NAV_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, gap: 12.0, style: st, pad: ui.Insets.xy(if s.folded { 0.0 } else { 10.0 }, 0.0) }) { mut v =>
+        space_key(mut v, s.look, v.scope_id(), .Nav(place.clone()))
         v.on_click(.Nav(place))
         v.describe_click_label(label)
-        draw_icon(mut v, "i", if here { full } else { icon }, 18.0, if here { s.look.ember } else { s.look.muted })
-        if !s.folded { one_in(mut v, "t", label, s.look.ink, 15.0, SEMI) }
+        draw_icon(mut v, "i", if here { full } else { icon }, 18.0, if here { s.look.ember } else if over { s.look.ink } else { s.look.muted })
+        if !s.folded { one_in(mut v, "t", label, s.look.ink, 14.0, SEMI) }
     }
-    if s.folded { hint(mut v, key, label) }
+    hint(mut v, key, if s.folded { label } else { "" })
 }
 
 /// The heading of the `k`th section of the sidebar with what its button does. It covers what slides under it.
 priv fn section(s: State, mut v: ui.View<Msg>, key: str, k: u64) {
-    if s.folded { v.spacer(key, .Fill, .Fixed { pt: SIDE_SPLIT }); return }
+    let cover = v.style(ui.Style { bg: .Some(s.look.surface) })
+    if s.folded {
+        v.col(key, ui.Box { h: .Fixed { pt: SIDE_SPLIT }, justify: .Center, style: cover, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => rule(mut v, s.look, "line") }
+        return
+    }
     let (name, icon, label, msg): (str, Icon, str, Msg) = match k {
         0 => (s.look.tr("Library"), .Shuffle, s.look.tr("Shuffle my music"), .ShuffleLibrary)
         1 => (s.look.tr("Quick access"), .Plus, s.look.tr("Customize quick access"), .Over(.Quick))
         _ => (s.look.tr("Playlists"), .Plus, s.look.tr("Create a playlist"), .Over(.NewList))
     }
-    let cover = v.style(ui.Style { bg: .Some(s.look.surface) })
-    v.row(key, ui.Box { h: .Fixed { pt: SIDE_HEAD_H }, align: .Center, style: cover, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+    v.row(key, ui.Box { h: .Fixed { pt: SIDE_HEAD_H }, align: .Center, style: cover, pad: ui.Insets { left: 10.0, top: 8.0, right: 2.0, bottom: 0.0 } }) { mut v =>
         if k == 0 {
             one_in(mut v, "t", name, s.look.muted, 12.0, SEMI)
         } else {
-            // Its name folds it; the arrow says so under the pointer.
+            // Its name folds it; the arrow says so under the pointer, and while it is shut.
             let over = v.hover_within(v.scope_id().child("t"))
-            v.row("t", ui.Box { h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+            v.row("t", ui.Box { h: .Fill, align: .Center, gap: 4.0 }) { mut v =>
                 v.on_click(.Shut(k))
                 v.describe_click_label(s.look.fill(if s.is_shut(k) { "Expand {}" } else { "Collapse {}" }, [name.clone()]))
-                v.text("t", name, text_style(mut v, s.look.muted, 12.0, SEMI))
-                if over { draw_icon(mut v, "i", if s.is_shut(k) { .Right } else { .Down }, 14.0, s.look.ink) }
+                v.text("t", name, text_style(mut v, if over { s.look.ink } else { s.look.muted }, 12.0, SEMI))
+                if over || s.is_shut(k) { draw_icon(mut v, "i", if s.is_shut(k) { .Right } else { .Down }, 14.0, s.look.muted) }
             }
         }
         icon_button(mut v, s.look, "do", label, icon, s.look.muted, msg)
     }
 }
 
-/// A 48-point picture, a name and what is under it.
-priv fn side_row(s: State, mut v: ui.View<Msg>, key: str, name: str, under: str, move place: model.Place, art: (mut ui.View<Msg>) -> (), list: Option<model.Playlist> = .None) {
+/// A 36-point picture, a name and what is under it: the `i`th of the playlists.
+priv fn side_row(s: State, mut v: ui.View<Msg>, i: u64, key: str, name: str, under: str, move place: model.Place, art: (mut ui.View<Msg>) -> (), list: Option<model.Playlist> = .None) {
     let here = s.place == place
     let menu: Option<Over> = if list is .Some(p) { .Some(.ListMenu { id: p.id.clone(), name: p.title.clone(), mine: p.mine, x: 0.0, y: 0.0 }) } else { .None }
     let asked = if s.over is .ListMenu { id, .. } { if list is .Some(p) { p.id == id } else { false } } else { false }
     let over = asked || v.hover_within(v.scope_id().child(key))
-    let st = v.style(hit_style(s.look, if here || asked { .Some(s.look.raised) } else { .None }, 12.0))
-    v.row(key, ui.Box { h: .Fixed { pt: SIDE_ROW_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, gap: 8.0, style: st, pad: ui.Insets.xy(if s.folded { 0.0 } else { 6.0 }, 0.0) }) { mut v =>
+    let st = side_style(mut v, s.look, here || asked, dropping(s, .List(i)))
+    v.row(key, ui.Box { h: .Fixed { pt: SIDE_ROW_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, gap: 10.0, style: st, pad: ui.Insets.xy(if s.folded { 0.0 } else { 6.0 }, 0.0) }) { mut v =>
+        space_key(mut v, s.look, v.scope_id(), .Nav(place.clone()))
         v.on_click(.Nav(place))
         v.describe_click_label(name)
         art(mut v)
         if s.folded { return }
         v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-            one_in(mut v, "t", name, if here { s.look.ember } else { s.look.ink }, 15.0, SEMI)
-            if !under.is_empty() { one(mut v, "u", under, s.look.muted, 13.0) }
+            one_in(mut v, "t", name, if here { s.look.ember } else { s.look.ink }, 14.0, SEMI)
+            if !under.is_empty() { one(mut v, "u", under, s.look.muted, 12.0) }
         }
         if over && menu is .Some(m) { icon_at(mut v, s.look, "dots", s.look.tr("More options"), .Dots, m.clone()) }
     }
-    if s.folded { hint(mut v, key, name) }
+    hint(mut v, key, if s.folded { name } else { "" })
 }
 
 pub fn pin_art(s: State, mut v: ui.View<Msg>, c: model.Card) {
-    if c.place == .Flow { flow_art(mut v, "c", 48.0) } else { cover(s, mut v, "c", c.cover, THUMB, 48.0, if c.round { 24.0 } else { 8.0 }) }
+    if c.place == .Flow { flow_art(mut v, "c", 36.0) } else { cover(s, mut v, "c", c.cover, THUMB, 36.0, if c.round { 18.0 } else { 6.0 }) }
 }
 
 /// Something under "Quick access": under the pointer it can be played, and its dots take it away.
@@ -208,11 +293,12 @@ priv fn quick_row(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card) {
     let asked = if s.over is .PinMenu { place, .. } { place == c.place } else { false }
     let over = asked || v.hover_within(quick_id(i))
     let here = s.place == c.place
-    let st = v.style(hit_style(s.look, if here || asked { .Some(s.look.raised) } else { .None }, 12.0))
-    v.row("q$i", ui.Box { h: .Fixed { pt: SIDE_ROW_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, gap: 8.0, style: st, pad: ui.Insets.xy(if s.folded { 0.0 } else { 6.0 }, 0.0) }) { mut v =>
+    let st = side_style(mut v, s.look, here || asked, false)
+    v.row("q$i", ui.Box { h: .Fixed { pt: SIDE_ROW_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, gap: 10.0, style: st, pad: ui.Insets.xy(if s.folded { 0.0 } else { 6.0 }, 0.0) }) { mut v =>
         v.on_click(.Nav(c.place.clone()))
+        space_key(mut v, s.look, v.scope_id(), .Nav(c.place.clone()))
         v.describe_click_label(c.title)
-        v.stack("art", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 } }) { mut v =>
+        v.stack("art", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 } }) { mut v =>
             pin_art(s, mut v, c)
             let sound: Option<model.Place> = if c.place == .Flow { .Some(.Flow) } else { sound_of(c.place) }
             if over && sound is .Some(p) {
@@ -220,8 +306,9 @@ priv fn quick_row(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card) {
                     let disc = v.style(ui.Style { hover_bg: .Some(white()), pressed_bg: .Some(s.look.muted), ..hit_style(s.look, .Some(white()), 15.0) })
                     v.row("play", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: disc }) { mut v =>
                         v.on_click(.PlayPlace(p.clone()))
-                        v.describe_click_label(s.look.tr("Play"))
-                        draw_icon(mut v, "i", .Play, 14.0, black())
+                        let on = s.flowing(p) && s.playing.on
+                        v.describe_click_label(s.look.tr(if on { "Pause" } else { "Play" }))
+                        draw_icon(mut v, "i", if on { .Pause } else { .Play }, 14.0, black())
                     }
                 }
             }
@@ -229,27 +316,33 @@ priv fn quick_row(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card) {
         }
         if s.folded { return }
         v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-            one_in(mut v, "t", c.title, if here { s.look.ember } else { s.look.ink }, 15.0, SEMI)
-            if !c.sub.is_empty() { one(mut v, "u", c.sub, s.look.muted, 13.0) }
+            one_in(mut v, "t", c.title, if here || s.flowing(c.place) { s.look.ember } else { s.look.ink }, 14.0, SEMI)
+            one(mut v, "u", kind_word(s.look, c.place), s.look.muted, 12.0)
         }
         if over { icon_at(mut v, s.look, "dots", s.look.tr("More options"), .Dots, .PinMenu { place: c.place.clone(), x: 0.0, y: 0.0 }) }
     }
+    hint(mut v, "q$i", if s.folded { c.title } else { "" })
 }
 
 priv fn quick_id(i: u64) -> ui.Id { ui.key("root").child("all").child("top").child("side").child("all").child("list").child("quick").child("q$i") }
 
 priv fn kind_word(look: Look, p: model.Place) -> str {
-    look.tr(match p { .Flow => "Flow", .Album(_) => "Album", .Artist(_) => "Artist", .Playlist(_) => "Playlist", .Show(_) => "Podcast", .Mix(_) => "Mix", _ => "Page" })
+    look.tr(match p { .Flow => "Mix", .Album(_) => "Album", .Artist(_) => "Artist", .Playlist(_) => "Playlist", .Show(_) => "Podcast", .Mix(_) => "Mix", _ => "Page" })
 }
 
-/// What has just happened, over whatever is open: a press goes through it.
+/// What has just happened, over whatever is open: a press goes through it, but for the one on "Undo".
 priv fn toast(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { overlay: true, blocks_input: false })
-    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, style: st, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: BAR_H + 16.0 } }) { mut v =>
+    // Over the middle of the page; over the window under the words of a song.
+    let (left, right): (f32, f32) = if s.panel == .Closed { (s.side_w(), s.queue_w()) } else { (0.0, 0.0) }
+    v.col("toast", ui.Box { h: .Fill, align: .Center, justify: .End, style: st, pad: ui.Insets { left: left + 24.0, top: 0.0, right: right + 24.0, bottom: BAR_H + if s.panel == .Closed && s.picked.len() > 1 { 72.0 } else { 16.0 } } }) { mut v =>
         v.describe_live_polite()
         if s.toast.is_empty() { return }
         let box = v.style(ui.Style { bg: .Some(s.look.ink), radius: 12.0, fade_enter: true, fade_exit: true, enter_dy: 12.0 })
-        v.row("in", ui.Box { w: .Hug, max_w: 560.0, style: box, pad: ui.Insets.xy(16.0, 11.0) }) { mut v => v.text("t", s.toast, text_style(mut v, s.look.bg, 14.0, SEMI)) }
+        v.row("in", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, max_w: 560.0, align: .Center, gap: 14.0, style: box, pad: ui.Insets { left: 16.0, top: 0.0, right: if s.undo_told { 6.0 } else { 16.0 }, bottom: 0.0 } }) { mut v =>
+            v.text("t", s.toast, text_style(mut v, s.look.bg, 14.0, SEMI))
+            if s.undo_told { word_button(mut v, s.look, "undo", s.look.tr("Undo"), false, .Undo) }
+        }
     }
 }
 
@@ -277,7 +370,9 @@ priv fn quick_tip(s: State, mut v: ui.View<Msg>) {
     for i in 0..rows.len() {
         if !v.hover_within(quick_id(i)) { continue }
         let c = rows[i].clone()
-        v.col("tip", ui.Box { h: .Fill, pad: ui.Insets { left: s.side_w() - 6.0, top: std.num.max(s.quick_y(i) + 2.0, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        // It only shows: the row under it still takes its presses.
+        let st = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.col("tip", ui.Box { h: .Fill, style: st, pad: ui.Insets { left: s.side_w() - 6.0, top: std.num.max(s.quick_y(i) - 5.0, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
             v.row("in", ui.Box { w: .Hug, h: .Fixed { pt: 58.0 }, align: .Center }) { mut v =>
                 v.canvas_static("arrow", ui.Size { w: 6.0, h: 12.0 }) { mut p => p.tri_solid(ui.canvas.Pt.new(0.0, 6.0), ui.canvas.Pt.new(6.5, 0.0), ui.canvas.Pt.new(6.5, 12.0), s.look.ink, 0) }
                 let box = v.style(ui.Style { bg: .Some(s.look.ink), radius: 12.0 })
@@ -315,14 +410,16 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(s.look.surface), clip_children: true })
     // Its rows have their final width from the start, and show as it opens.
     let wide = s.side_w() - 8.0
-    v.col("side", ui.Box { w: .Fixed { pt: v.spring("side_w", s.side_w(), motion.SETTLE) }, h: .Fill, style: st, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: SIDE_GAP }) { mut v =>
+    // A held edge follows the pointer; unasked, the spring is forgotten and starts again where it was left.
+    let w = if s.side_held { s.side_w() } else { v.spring("side_w", s.side_w(), motion.SETTLE) }
+    v.col("side", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: st, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 }, gap: SIDE_GAP }) { mut v =>
         v.col("top", ui.Box { min_w: wide, gap: SIDE_GAP, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-            v.row("logo", ui.Box { h: .Fixed { pt: LOGO_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("logo", ui.Box { h: .Fixed { pt: LOGO_H }, align: .Center, justify: if s.folded { .Center } else { .Start }, pad: ui.Insets { left: if s.folded { 0.0 } else { 10.0 }, top: 0.0, right: if s.folded { 0.0 } else { 2.0 }, bottom: 0.0 } }) { mut v =>
                 if !s.folded { one_in(mut v, "t", "BLEEDZER", s.look.ink, 22.0, BLACK) }
                 icon_button(mut v, s.look, "fold", s.look.tr(if s.folded { "Show sidebar" } else { "Hide sidebar" }), .Fold, s.look.muted, .Fold)
             }
-            nav(s, mut v, "home", s.look.tr("Home"), .Home, .HomeFull, .Home)
-            nav(s, mut v, "explore", s.look.tr("Explore"), .Compass, .Compass, .Channel("channels/explore"))
+            nav(s, mut v, "home", .Home, .HomeFull, .Home)
+            nav(s, mut v, "explore", .Compass, .Compass, .Channel("channels/explore"))
         }
         if s.account.is_none() { return }
         let (view, most) = s.side_view()
@@ -337,12 +434,12 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
             v.list("list", ui.Box { h: .Fill, style: clip, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }, at) { mut v =>
                 v.col("library", part) { mut v =>
                     if pin == 0 { v.spacer("head", .Fill, .Fixed { pt: head }) } else { section(s, mut v, "head", 0) }
-                    nav(s, mut v, "loved", s.look.tr("Favorite songs"), .Heart, .HeartFull, .Loved)
-                    nav(s, mut v, "lists", s.look.tr("Playlists"), .Grid, .GridFull, .Playlists)
-                    nav(s, mut v, "albums", s.look.tr("Albums"), .Album, .AlbumFull, .Albums)
-                    nav(s, mut v, "artists", s.look.tr("Artists"), .Artist, .ArtistFull, .Artists)
-                    nav(s, mut v, "podcasts", s.look.tr("Podcasts"), .Podcast, .PodcastFull, .Podcasts)
-                    nav(s, mut v, "history", s.look.tr("History"), .Clock, .Clock, .History)
+                    nav(s, mut v, "loved", .Heart, .HeartFull, .Loved)
+                    nav(s, mut v, "lists", .Grid, .GridFull, .Playlists)
+                    nav(s, mut v, "albums", .Album, .AlbumFull, .Albums)
+                    nav(s, mut v, "artists", .Artist, .ArtistFull, .Artists)
+                    nav(s, mut v, "podcasts", .Podcast, .PodcastFull, .Podcasts)
+                    nav(s, mut v, "history", .Clock, .Clock, .History)
                 }
                 v.col("quick", part) { mut v =>
                     if pin == 1 { v.spacer("head", .Fill, .Fixed { pt: head }) } else { section(s, mut v, "head", 1) }
@@ -350,14 +447,14 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
                     let rows = s.quick_rows()
                     for i in 0..rows.len() { quick_row(s, mut v, i, rows[i]) }
                 }
-                v.col("mine", part) { mut v =>
+                v.col("mine", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: SIDE_END }, ..part }) { mut v =>
                     if pin == 2 { v.spacer("head", .Fill, .Fixed { pt: head }) } else { section(s, mut v, "head", 2) }
                     if s.is_shut(2) { return }
-                    side_row(s, mut v, "loved2", s.look.tr("Favorite songs"), "", .Loved) { mut v => loved_art(mut v, "c", 48.0) }
+                    side_row(s, mut v, 0, "loved2", s.look.tr("Favorite songs"), "", .Loved) { mut v => loved_art(mut v, "c", 36.0) }
                     for i in 0..std.num.min(s.mine.len(), SIDE_LISTS) {
                         let p = s.mine[i].clone()
                         let under = if p.owner.is_empty() { "" } else { s.look.fill("by {}", [p.owner.clone()]) }
-                        side_row(s, mut v, "p$i", p.title, under, .Playlist(p.id.clone()), { mut v => cover(s, mut v, "c", p.cover, THUMB, 48.0, 8.0) }, .Some(p.clone()))
+                        side_row(s, mut v, i + 1, "p$i", p.title, under, .Playlist(p.id.clone()), { mut v => cover(s, mut v, "c", p.cover, THUMB, 36.0, 6.0) }, .Some(p.clone()))
                     }
                 }
                 section(s, mut v, "pin", pin)
@@ -367,30 +464,93 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
                 v.row("over", ui.Box { h: .Fill, justify: .End, style: fade }) { mut v => scrollbar(mut v, s.look, view, most, y) { r => .SideTo(r) } }
             }
         }
-        v.on_input { move ev => if ev.kind is .Wheel { dy, .. } { .Send(.SideBy(dy)) } else { .Pass } }
+    }
+    // Its rows have none of their own, so the right button on them lands here too.
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(.SideBy(dy)),
+            .Down { button: .Right, .. } => .Send(.RightAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
+            _ => .Pass,
+        }
     }
 }
 
-/// The search field and the account.
+priv fn edge_id() -> ui.Id { ui.key("root").child("edge").child("grip") }
+
+/// The right edge of the sidebar: dragged, or moved with the arrows, to make it wider, narrower or folded.
+priv fn side_edge(s: State, mut v: ui.View<Msg>) {
+    if s.panel != .Closed { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("edge", ui.Box { h: .Fill, style: layer, pad: ui.Insets { left: s.side_w() - 3.0, top: 0.0, right: 0.0, bottom: BAR_H } }) { mut v =>
+        let lit = s.side_held || v.hover_within(edge_id())
+        let st = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(s.look.ember) })
+        v.col("grip", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fill, align: .Center, style: st }) { mut v =>
+            // Never pressed by the pointer, which the drag takes: it makes the edge reachable with Tab.
+            v.on_click(.Nothing)
+            v.describe_click_label(s.look.tr("Sidebar width"))
+            v.describe_range(s.side_w(), FOLDED_W, SIDE_MAX, false, true)
+            if lit {
+                let line = v.style(ui.Style { bg: .Some(s.look.accent) })
+                v.rect("line", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fill, style: line })
+            }
+        }
+        let held = s.side_held
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button: .Left, clicks } => .Send(if clicks > 1 { .SideEdge { x: SIDEBAR_W, held: false } } else { .SideEdge { x: -1.0, held: true } }),
+                .Move => if held { .Send(.SideEdge { x: ev.rect.x + ev.x, held: true }) } else { .Pass },
+                .Up { .. } | .Cancel => .Send(.SideEdge { x: -1.0, held: false }),
+                _ => .Pass,
+            }
+        }
+        v.on_key(.Left, ui.Mods {}, if s.folded { .Nothing } else { .SideEdge { x: s.side_w() - 16.0, held: false } })
+        v.on_key(.Right, ui.Mods {}, if s.folded { .Fold } else { .SideEdge { x: s.side_w() + 16.0, held: false } })
+    }
+}
+
+/// Back or forward: always there, dim and dead when there is nowhere to go.
+priv fn step_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, on: bool, move msg: Msg) {
+    if on { icon_button(mut v, look, key, label, icon, look.ink, msg); return }
+    v.row(key, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v => draw_icon(mut v, "i", icon, 18.0, look.line) }
+}
+
+/// Once the heading of a page is out of sight, its name and its play button.
+priv fn slot(s: State, mut v: ui.View<Msg>) {
+    let .Some(p) = s.page else { return }
+    let past = match s.layout() {
+        .Tracks | .Grid => s.scroll > s.head_h() - 40.0,
+        .Shelves => p.place is .Artist(_) && s.scroll > s.hero_w(),
+    }
+    if !past { return }
+    // What the rest of the strip leaves.
+    let room = s.content_w() - s.search_w() - (if s.account.is_some() { 212.0 } else { 272.0 })
+    if !p.tracks.is_empty() && room >= 36.0 { play_button(mut v, s.look, "play", 32.0, false, .PlayPage) }
+    if room >= 130.0 { one_in(mut v, "t", page_title(s.look, p), s.look.ink, 16.0, BOLD) }
+}
+
+/// Back and forward, the search field, the page's name and the account.
 priv fn strip(s: State, mut v: ui.View<Msg>) {
-    v.row("strip", ui.Box { h: .Fixed { pt: TOP_H - 1.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-        let box = v.style(ui.Style { bg: .Some(s.look.raised), radius: 16.0 })
-        v.row("find", ui.Box { w: .Fixed { pt: s.search_w() }, h: .Fixed { pt: 48.0 }, align: .Center, gap: 4.0, style: box, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            draw_icon(mut v, "i", .Search, 19.0, s.look.ink)
-            let words = v.style(ui.Style { bg: .Some(s.look.raised), color: .Some(if s.search.is_empty() { s.look.muted } else { s.look.ink }), pad: ui.Insets.xy(6.0, 8.0), font: ui.Font.sized(15.0, REGULAR) })
-            v.field("search", s.look.tr("Artists, songs, podcasts…"), s.search, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: words }) { move t => .SearchTyped(t) }
+    v.row("strip", ui.Box { h: .Fixed { pt: TOP_H - 1.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+        step_button(mut v, s.look, "back", s.look.tr("Go back"), .Back, !s.back.is_empty(), .Back)
+        step_button(mut v, s.look, "forward", s.look.tr("Go forward"), .Right, !s.ahead.is_empty(), .Forward)
+        let box = v.style(ui.Style { bg: .Some(s.look.raised), radius: 12.0 })
+        v.row("find", ui.Box { w: .Fixed { pt: s.search_w() }, h: .Fixed { pt: 40.0 }, align: .Center, gap: 4.0, style: box, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            draw_icon(mut v, "i", .Search, 18.0, s.look.ink)
+            let words = v.style(ui.Style { bg: .Some(s.look.raised), color: .Some(if s.search.is_empty() { s.look.muted } else { s.look.ink }), pad: ui.Insets.xy(6.0, 7.0), font: ui.Font.sized(14.0, REGULAR) })
+            v.field("search", s.look.tr("Artists, songs, podcasts…"), s.search, ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: words }) { move t => .SearchTyped(t) }
             v.on_key(.Enter, ui.Mods {}, .SearchSubmit)
+            typing(mut v)
             v.on_key(.Escape, ui.Mods {}, .Escape)
         }
-        if !s.back.is_empty() { icon_button(mut v, s.look, "back", s.look.tr("Go back"), .Back, s.look.ink, .Back) }
-        v.spacer("air", .Fill, .Fixed { pt: 1.0 })
+        v.row("air", ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0, pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => slot(s, mut v) }
         if s.account is .Some(a) {
             let new = s.unread()
             let news = if new == 0 { s.look.tr("Notifications") } else { s.look.fill("Notifications, {} unread", ["$new"]) }
-            v.stack("bell", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, style: v.style(hit_style(s.look, .None, 20.0)) }) { mut v =>
+            v.stack("bell", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, style: v.style(hit_style(s.look, .None, 18.0)) }) { mut v =>
+                space_key(mut v, s.look, v.scope_id(), .Over(.Bell))
                 v.on_click(.Over(.Bell))
                 v.describe_click_label(news)
-                v.row("i", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => draw_icon(mut v, "i", .Bell, 22.0, s.look.ink) }
+                v.row("i", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => draw_icon(mut v, "i", .Bell, 20.0, s.look.ink) }
                 if new > 0 {
                     v.row("n", ui.Box { h: .Fill, align: .Start, justify: .End }) { mut v =>
                         v.row("n", ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(s.look.deep), radius: 8.0 }), pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
@@ -400,8 +560,9 @@ priv fn strip(s: State, mut v: ui.View<Msg>) {
                 }
             }
             hint(mut v, "bell", news)
-            let st = v.style(hit_style(s.look, .None, 20.0))
-            v.row("me", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+            let st = v.style(hit_style(s.look, .None, 18.0))
+            v.row("me", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                space_key(mut v, s.look, v.scope_id(), .Over(.Profile))
                 v.on_click(.Over(.Profile))
                 v.describe_click_label(s.look.tr("Your account"))
                 face(s, mut v, a, 32.0)
@@ -413,7 +574,8 @@ priv fn strip(s: State, mut v: ui.View<Msg>) {
             word_button(mut v, s.look, "in", s.look.tr("Sign in"), true, .ShowSignIn)
         }
     }
-    rule(mut v, s.look, "edge")
+    // The line shows once something has slid under it.
+    if s.scroll > 4.0 { rule(mut v, s.look, "edge") } else { v.spacer("edge", .Fill, .Fixed { pt: 1.0 }) }
 }
 
 /// The person's picture, or a red disc.

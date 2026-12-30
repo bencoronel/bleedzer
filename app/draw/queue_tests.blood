@@ -1,0 +1,132 @@
+namespace bleedzer.render
+
+/// The queue beside the page: its scene with the pointer of a real mouse.
+priv fn queue_opened(mut s: bleedzer.State) -> (ui.Scene<bleedzer.Msg>, ui.FakeShell) {
+    let w = ui.Scene.open<bleedzer.Msg>(2048, 1280.0, 820.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    (w, sh)
+}
+
+priv fn queue_tap(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, mut sh: ui.FakeShell, id: ui.Id) {
+    let .Some(r) = w.rect_of(id) else { assert false; return }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    for e in [ui.Input.Move { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }] {
+        w.input_with(mut s, e, bleedzer.draw, { mut a, move m, move cmds =>
+            bleedzer.on(mut a, move m, mut cmds)
+            cmds
+        })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+    }
+}
+
+priv fn queue_upcoming() -> ui.Id { ui.key("root").child("all").child("top").child("queue").child("rows").child("list") }
+
+/// A press and its release at the middle of `r`, `dx` from its left.
+priv fn queue_click(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, mut sh: ui.FakeShell, r: ui.Rect, button: ui.Button, serial: u64, ms: u64) {
+    let (x, y) = (r.x + 60.0, r.y + r.h / 2.0)
+    mouse(mut s, mut w, mut sh, .Down { x, y }, serial, button, ui.Mods {}, ms)
+    mouse(mut s, mut w, mut sh, .Up { x, y }, serial + 1, button, ui.Mods {}, ms + 20)
+}
+
+test "the queue shows what plays and what comes next, not what has played" {
+    let s = scene("queue")
+    let (w, _) = queue_opened(mut s)
+    let list = queue_upcoming()
+    assert w.rect_of(list.index(s.queue_at + 1)).is_none()
+    let .Some(first) = w.rect_of(list.index(s.next_row() + 1)) else { assert false; return }
+    assert first.y == bleedzer.QUEUE_TOP && first.h == bleedzer.TRACK_H
+    let .Some(now) = w.rect_of(ui.key("root").child("all").child("top").child("queue").child("now")) else { assert false; return }
+    assert now.y == bleedzer.QUEUE_HEAD + bleedzer.QUEUE_SECTION
+}
+
+test "an empty queue and one on its last song have no rows of what comes next" {
+    for n in [0u64, 3] {
+        let s = scene("queue")
+        s.queue = s.queue.slice(0, n)
+        let (w, _) = queue_opened(mut s)
+        assert w.rect_of(queue_upcoming().index(1)).is_none() && w.rect_of(queue_upcoming().index(4)).is_none()
+    }
+}
+
+test "one press on a song of the queue does nothing and two play it" {
+    let s = scene("queue")
+    let row = s.next_row() + 1
+    let (w, sh) = queue_opened(mut s)
+    let .Some(r) = w.rect_of(queue_upcoming().index(row + 1)) else { assert false; return }
+    queue_click(mut s, mut w, mut sh, r, .Left, 1, 1000)
+    assert s.out.is_empty()
+    queue_click(mut s, mut w, mut sh, r, .Left, 3, 1100)
+    assert s.out.len() == 1 && s.out[0] is .Deck(.Jump { row: 4 })
+}
+
+test "the right button asks for the menu of its song, also over the button of the row" {
+    for dx in [60.0f32, 300.0] {
+        let s = scene("queue")
+        let row = s.next_row() + 1
+        let (w, sh) = queue_opened(mut s)
+        let .Some(r) = w.rect_of(queue_upcoming().index(row + 1)) else { assert false; return }
+        queue_click(mut s, mut w, mut sh, ui.Rect.new(r.x + dx - 60.0, r.y, r.w, r.h), .Right, 1, 1000)
+        assert s.over is .Queued { row: 4, .. }
+    }
+    let s = scene("queue")
+    bleedzer.on(mut s, .RightAt { x: 1100.0, y: bleedzer.QUEUE_HEAD + bleedzer.QUEUE_SECTION + 5.0 }, mut ui.Cmds.new())
+    assert s.over is .Queued { row: 2, .. }
+}
+
+test "Enter plays the focused song of the queue and Delete takes it out, which can be undone" {
+    let s = scene("queue")
+    press(mut s, .Enter, ui.Mods {}, .Some(bleedzer.grip_id(4)))
+    assert s.out.any({ o => o is .Deck(.Jump { row: 4 }) })
+    answer_all(mut s)
+    let s = scene("queue")
+    let n = s.queue.len()
+    press(mut s, .Delete, ui.Mods {}, .Some(bleedzer.grip_id(4)))
+    assert s.out.any({ o => o is .Deck(.Drop { row: 4 }) })
+    assert s.undo is .Some(.Queue { tracks, at }) && tracks.len() == n && at == 2
+    assert s.undo_told && !s.toast.is_empty()
+}
+
+test "clearing the queue can be undone, and nothing goes before the song that plays" {
+    let s = scene("queue")
+    let n = s.queue.len()
+    bleedzer.on(mut s, .ClearQueue, mut ui.Cmds.new())
+    assert s.undo is .Some(.Queue { tracks, at }) && tracks.len() == n && at == 2
+    answer_all(mut s)
+    assert s.queue.len() == 1
+    let s = scene("queue")
+    bleedzer.on(mut s, .Drag { row: 6, x: 1100.0, y: 0.0, queue: true }, mut ui.Cmds.new())
+    assert s.drop_at(s.drag ?? bleedzer.Drag { row: 0, x: 0.0, y: 0.0 }) == 3
+    bleedzer.on(mut s, .DragOff, mut ui.Cmds.new())
+    bleedzer.on(mut s, .MoveRow { row: 4, to: 2, queue: true }, mut ui.Cmds.new())
+    assert s.out.is_empty()
+}
+
+test "a dragged song that starts playing leaves the list without a fuss" {
+    let s = scene("queue")
+    bleedzer.on(mut s, .Drag { row: 3, x: 1100.0, y: 500.0, queue: true }, mut ui.Cmds.new())
+    s.queue_at = 5
+    let (w, _) = queue_opened(mut s)
+    assert w.rect_of(queue_upcoming().index(7)).is_some()
+}
+
+test "the lyrics open over the whole window and closing them leaves the queue as it was" {
+    for open in [false, true] {
+        let s = scene("home")
+        s.queue_open = open
+        let (w, sh) = queue_opened(mut s)
+        queue_tap(mut s, mut w, mut sh, ui.key("root").child("all").child("bar").child("tools").child("lyrics"))
+        assert s.panel == .Words
+        answer_all(mut s)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+        let full = ui.key("root").child("all").child("full")
+        let .Some(all) = w.rect_of(full) else { assert false; return }
+        assert all.w == 1280.0 && all.h == 820.0 - bleedzer.BAR_H
+        let .Some(shut) = w.rect_of(full.child("head").child("close")) else { assert false; return }
+        assert shut.x == 30.0 && shut.y == 18.0
+        queue_tap(mut s, mut w, mut sh, full.child("head").child("close"))
+        assert s.panel == .Closed && s.queue_open == open
+    }
+}
