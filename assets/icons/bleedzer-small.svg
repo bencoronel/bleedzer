@@ -1,7 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- For 32 pixels and less: a bigger drop with a single groove. -->
+  <!-- For 32 pixels and less: a bigger drop, and a record with only its label and a thick arm. -->
   <rect width="512" height="512" rx="112" fill="#141211"/>
   <path d="M256 20 C256 20 90 204 90 322 A166 166 0 0 0 422 322 C422 204 256 20 256 20 Z" fill="#ff3d3d"/>
-  <circle cx="256" cy="322" r="96" fill="none" stroke="#141211" stroke-width="36"/>
-  <circle cx="256" cy="322" r="34" fill="#141211"/>
+  <circle cx="256" cy="322" r="126" fill="#141211"/>
+  <circle cx="256" cy="322" r="48" fill="#ff3d3d"/>
+  <path d="M424 120 L408 290 L330 372" fill="none" stroke="#fff4ec" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="424" cy="120" r="42" fill="#fff4ec"/>
 </svg>

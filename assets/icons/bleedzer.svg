@@ -1,6 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect x="16" y="16" width="480" height="480" rx="112" fill="#141211"/>
   <path d="M256 52 C256 52 112 214 112 316 A144 144 0 0 0 400 316 C400 214 256 52 256 52 Z" fill="#ff3d3d"/>
-  <g fill="none" stroke="#141211" stroke-width="16"><circle cx="256" cy="316" r="96"/><circle cx="256" cy="316" r="58"/></g>
-  <circle cx="256" cy="316" r="22" fill="#141211"/>
+  <!-- The record: the shine on its grooves, the label and the hole. -->
+  <circle cx="256" cy="316" r="112" fill="#141211"/>
+  <g fill="none" stroke="#4a4340" stroke-width="7" stroke-linecap="round"><path d="M173 286 A88 88 0 0 1 226 233 M196 294 A64 64 0 0 1 234 256 M339 346 A88 88 0 0 1 286 399 M316 338 A64 64 0 0 1 278 376"/></g>
+  <circle cx="256" cy="316" r="40" fill="#ff3d3d"/>
+  <circle cx="256" cy="316" r="11" fill="#141211"/>
+  <!-- The arm, with its needle on the record. -->
+  <g fill="none" stroke="#fff4ec" stroke-linecap="round" stroke-linejoin="round"><path d="M400 140 L346 300 L304 352" stroke-width="18"/><path d="M327 323 L304 352" stroke-width="34"/></g>
+  <circle cx="400" cy="140" r="28" fill="#fff4ec"/>
+  <circle cx="400" cy="140" r="11" fill="#141211"/>
 </svg>

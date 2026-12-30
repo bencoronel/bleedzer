@@ -35,6 +35,8 @@ install -Dm644 assets/icons/bleedzer.svg "$icons/scalable/apps/bleedzer.svg"
 for n in 16 22 24 32; do install -Dm644 assets/icons/bleedzer-small.svg "$icons/${n}x$n/apps/bleedzer.svg"; done
 # So that desktops with an icon cache look again.
 touch "$icons"
+# Plasma keeps the old picture until it is told.
+dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
 # Its name is the window's app id: that is how the taskbar finds the icon. It must not claim deezer://.
 cat > "$entry" <<END
 [Desktop Entry]
