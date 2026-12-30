@@ -20,6 +20,8 @@ priv struct QueueItem { track: model.Track, home: u64 }
 pub struct Queue {
     priv items: Vec<QueueItem> = []
     priv at: u64 = 0
+    /// The rows before the last removal, for `put_back`.
+    priv before: Vec<QueueItem> = []
     priv rng: std.rand.Rng
     pub shuffle: bool = false
     pub repeat: model.Repeat = .Off
@@ -39,6 +41,7 @@ pub fn Queue.tracks(q: Queue) -> Vec<model.Track> { [i.track.clone() for i in q.
 
 pub fn Queue.play(mut q: Queue, tracks: Vec<model.Track>, at: u64) -> QueueStep {
     q.items = []
+    q.before = []
     for i in 0..tracks.len() { q.items.push(QueueItem { track: tracks[i].clone(), home: i }) }
     q.at = if at < q.items.len() { at } else { 0 }
     if q.shuffle { q.mix() }
@@ -85,6 +88,26 @@ pub fn Queue.restore(mut q: Queue, tracks: Vec<model.Track>, at: u64) {
     q.at = if at < q.items.len() { at } else { 0 }
 }
 
+/// Takes back the last removal: the rows are `tracks` again, with the order they had before a shuffle.
+pub fn Queue.put_back(mut q: Queue, tracks: Vec<model.Track>, at: u64) {
+    let was = std.mem.replace(mut q.before, [])
+    let same = was.len() == tracks.len()
+    if same { for i in 0..was.len() { if was[i].track.id != tracks[i].id { same = false; break } } }
+    if !same { q.restore(tracks, at); return }
+    q.items = was
+    q.at = if at < q.items.len() { at } else { 0 }
+    // The shuffle may have ended since.
+    if !q.shuffle { q.unmix() }
+}
+
+/// Every song where it was before the shuffle.
+priv fn Queue.unmix(mut q: Queue) {
+    if q.items.len() == 0 { return }
+    let home: u64 = q.items[q.at].home
+    q.items.sort_by { a, b => a.home.cmp(b.home) }
+    for i in 0..q.items.len() { if q.items[i].home == home { q.at = i } }
+}
+
 /// The song that follows the one that plays when it ends, without moving. None when it repeats.
 pub fn Queue.upcoming(q: Queue) -> Option<model.Track> {
     let n: u64 = q.items.len()
@@ -101,15 +124,7 @@ pub fn Queue.set_shuffle(mut q: Queue, on: bool) {
     if on == q.shuffle { return }
     q.shuffle = on
     if q.items.len() == 0 { return }
-    if on {
-        q.mix()
-    } else {
-        let home: u64 = q.items[q.at].home
-        q.items.sort_by { a, b => a.home.cmp(b.home) }
-        for i in 0..q.items.len() {
-            if q.items[i].home == home { q.at = i }
-        }
-    }
+    if on { q.mix() } else { q.unmix() }
 }
 
 pub fn Queue.play_next(mut q: Queue, tracks: Vec<model.Track>) -> QueueStep {
@@ -161,6 +176,7 @@ pub fn Queue.move_row(mut q: Queue, row: u64, to: u64) {
 
 /// Leaves only the song that plays.
 pub fn Queue.clear(mut q: Queue) {
+    q.before = q.items.clone()
     if q.at < q.items.len() { q.items = [q.items[q.at].clone()] }
     q.at = 0
 }
@@ -186,6 +202,7 @@ pub fn Queue.refill(mut q: Queue, tracks: Vec<model.Track>) {
 pub fn Queue.drop_row(mut q: Queue, row: u64) -> QueueStep {
     if row >= q.items.len() { return .Stay }
     let playing: bool = row == q.at
+    q.before = q.items.clone()
     let .Ok(_) = try q.items.remove(row) else { return .Stay }
     if row < q.at { q.at -= 1 }
     if !playing { return .Stay }

@@ -576,17 +576,21 @@ pub fn Session.remove_from(mut s: Session, playlist: str, tracks: Vec<str>) need
 }
 
 /// Deezer takes the whole order at once, and the window may have only the start of it: it is read first.
-pub fn Session.move_song(mut s: Session, playlist: str, track: str, after: str) needs { net.Http } fails { Failed } {
+/// Each of `moves` is a song and the one it goes after.
+pub fn Session.move_songs(mut s: Session, playlist: str, moves: Vec<(str, str)>) needs { net.Http } fails { Failed } {
     let got = s.call("playlist.getSongs", "{\"playlist_id\":${quoted(playlist)},\"start\":0,\"nb\":10000}")?
-    let was = all(got, "data", { d => text(d, "SNG_ID") })
-    let ids = [id.clone() for id in was if id != track]
-    let to: Option<u64> = if after.is_empty() { .Some(0) } else { .None }
-    for i in 0..ids.len() { if ids[i] == after { to = .Some(i + 1) } }
-    let .Some(at) = to else { fail Failed { why: "The playlist has changed: try again" } }
-    if ids.len() == was.len() || num(got, "total") > was.len() { fail Failed { why: "The playlist has changed: try again" } }
-    let order = ids.slice(0, at)
-    order.push(track.clone())
-    for i in at..ids.len() { order.push(ids[i].clone()) }
+    let order = all(got, "data", { d => text(d, "SNG_ID") })
+    if num(got, "total") > order.len() { fail Failed { why: "The playlist has changed: try again" } }
+    for (track, after) in moves {
+        let ids = [id.clone() for id in order if id != track]
+        let to: Option<u64> = if after.is_empty() { .Some(0) } else { .None }
+        for i in 0..ids.len() { if ids[i] == after { to = .Some(i + 1) } }
+        let .Some(at) = to else { fail Failed { why: "The playlist has changed: try again" } }
+        if ids.len() == order.len() { fail Failed { why: "The playlist has changed: try again" } }
+        order = ids.slice(0, at)
+        order.push(track.clone())
+        for i in at..ids.len() { order.push(ids[i].clone()) }
+    }
     let _ = s.change("playlist.updateOrder", "{\"playlist_id\":${quoted(playlist)},\"position\":\"0\",\"order\":[${std.text.join([quoted(id) for id in order], ",")}]}")?
 }
 

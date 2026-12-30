@@ -146,7 +146,7 @@ priv fn worker(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<
     let _ = inbox.try_send(.Open { place: .Loved, from: 0 })
     let _ = inbox.try_send(.SignIn("abc"))
     let _ = inbox.try_send(.Open { place: .Search("a"), from: 50 })
-    let _ = inbox.try_send(.Quit)
+    inbox.close()
     let rung = std.sync.Atomic.new<u64>(0)
     library_on(inbox, news, { => let _ = rung.fetch_add(1, .SeqCst) })
     rung.load(.SeqCst)
@@ -299,7 +299,7 @@ priv fn refills(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel
     let _ = inbox.try_send(.Refill { place: .Search("a"), from: 2 })
     let _ = inbox.try_send(.Refill { place: .Flow, from: 5 })
     let _ = inbox.try_send(.Refill { place: .Playlist("1"), from: 100 })
-    let _ = inbox.try_send(.Quit)
+    inbox.close()
     library_on(inbox, news, { => })
 }
 
@@ -793,7 +793,7 @@ priv fn left_behind(replies: std.sync.Channel<net.Response>, inbox: std.sync.Cha
     let _ = inbox.try_send(.Look(.Search("a")))
     let _ = inbox.try_send(.SignIn("abc"))
     let _ = inbox.try_send(.Look(.Search("b")))
-    let _ = inbox.try_send(.Love { track: "7", on: true })
+    let _ = inbox.try_send(.Dislike("7"))
     let _ = inbox.try_send(.Look(.Search("c")))
     inbox.close()
     // No `Quit`: a closed inbox ends it too.
@@ -843,9 +843,81 @@ test "on the way out no page is asked for, and a change still goes" {
         leaving(replies, inbox, news)
     }
     assert news.try_recv() is .Ok(.SignedIn(_))
-    assert news.try_recv() is .Ok(.Done(_))
+    assert news.try_recv() is .Ok(.LoveSent { track: "7", on: true })
     assert news.try_recv() is .Err(_)
     assert asked(seen).len() == 2
+}
+
+test "hearts wait for the network and arrive in the order they were given" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    let inbox = std.sync.Channel.new<model.Ask>(0)
+    let news = std.sync.Channel.new<model.News>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    defer std.sync.Channel.close_drain(move inbox) { move _a => () }
+    defer std.sync.Channel.close_drain(move news) { move _n => () }
+    hello(replies, "5")
+    let _ = replies.try_send(net.Response { status: 0 })
+    results(replies, "true")
+    let _ = replies.try_send(net.Response { status: 503 })
+    for _ in 0..2 { results(replies, "true") }
+    let _ = inbox.try_send(.SignIn("abc"))
+    for h in [("7", true), ("7", false), ("8", true)] { let _ = inbox.try_send(.Love { track: h.0.clone(), on: h.1 }) }
+    let rung = std.sync.Atomic.new(0u64)
+    provide { net.Http.Fake(replies, seen, 7) } {
+        // Someone in, the wait told, a heart, the wait told again, and two hearts.
+        library_on(inbox, news, { => if rung.fetch_add(1, .SeqCst) == 5 { let _ = inbox.try_send(.Quit) } }, 1_000_000)
+    }
+    let sent: Vec<(str, bool)> = []
+    let waits: u64 = 0
+    while news.try_recv() is .Ok(n) {
+        match n { .LoveSent { track, on } => sent.push((track.clone(), on)), .Done(_) => waits += 1, .Loved { .. } | .Failed { .. } => assert false, _ => {} }
+    }
+    assert sent == [("7", true), ("7", false), ("8", true)] && waits == 2
+    assert asked(seen).len() == 6
+}
+
+test "on the way out the changes go first, then the hearts, and nothing is read" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    let inbox = std.sync.Channel.new<model.Ask>(0)
+    let news = std.sync.Channel.new<model.News>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    defer std.sync.Channel.close_drain(move inbox) { move _a => () }
+    defer std.sync.Channel.close_drain(move news) { move _n => () }
+    hello(replies, "5")
+    for _ in 0..2 { results(replies, "true") }
+    let _ = inbox.try_send(.SignIn("abc"))
+    let _ = inbox.try_send(.Love { track: "7", on: true })
+    let _ = inbox.try_send(.Open { place: .Albums, from: 0 })
+    let _ = inbox.try_send(.Dislike("8"))
+    let _ = inbox.try_send(.Words("8"))
+    let _ = inbox.try_send(.Quit)
+    provide { net.Http.Fake(replies, seen, 7) } { library_on(inbox, news, { => () }) }
+    assert news.try_recv() is .Ok(.SignedIn(_))
+    assert news.try_recv() is .Ok(.Done(_))
+    assert news.try_recv() is .Ok(.LoveSent { track: "7", on: true })
+    assert news.try_recv() is .Err(_)
+    assert asked(seen).len() == 3
+}
+
+test "a heart without a session is not told as refused" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    let inbox = std.sync.Channel.new<model.Ask>(0)
+    let news = std.sync.Channel.new<model.News>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    defer std.sync.Channel.close_drain(move inbox) { move _a => () }
+    defer std.sync.Channel.close_drain(move news) { move _n => () }
+    let _ = inbox.try_send(.Love { track: "7", on: true })
+    let _ = inbox.try_send(.Quit)
+    provide { net.Http.Fake(replies, seen, 7) } { library_on(inbox, news, { => () }) }
+    let told: u64 = 0
+    while news.try_recv() is .Ok(n) { told += 1; assert !(n is .Loved { .. }) }
+    assert told > 0
 }
 
 priv fn no_network(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) needs { net.Http } {
@@ -899,25 +971,42 @@ test "a page that is looked at goes before the reads that can wait, and nothing 
     assert next_of(mut line) is .Some(.SignInAgain)
 }
 
+test "a page does not wait for many hearts, but the favorite songs do" {
+    let line: std.VecDeque<model.Ask> = std.VecDeque.new()
+    line.push_back(.Love { track: "1", on: true })
+    line.push_back(.Love { track: "2", on: true })
+    line.push_back(.Look(.Home))
+    line.push_back(.Look(.Loved))
+    assert next_of(mut line) is .Some(.Look(.Home))
+    assert next_of(mut line) is .Some(.Love { track: "1", .. })
+    assert next_of(mut line) is .Some(.Love { track: "2", .. })
+    assert next_of(mut line) is .Some(.Look(.Loved))
+}
+
 priv fn moves(replies: std.sync.Channel<net.Response>, seen: std.sync.Channel<net.Request>) needs { net.Http } fails { Failed } {
     let list = "{\"data\":[{\"SNG_ID\":\"1\"},{\"SNG_ID\":2},{\"SNG_ID\":\"3\"}],\"total\":3}"
     let s = Session.open("abc")
     hello(replies, "5")
     results(replies, list)
     results(replies, "true")
-    s.move_song("9", "1", "3")?
+    s.move_songs("9", [("1", "3")])?
     assert sent_body(seen, "playlist.updateOrder") == "{\"playlist_id\":\"9\",\"position\":\"0\",\"order\":[\"2\",\"3\",\"1\"]}"
     results(replies, list)
     results(replies, "true")
-    s.move_song("9", "3", "")?
+    s.move_songs("9", [("3", "")])?
     assert std.text.ends_with(sent_body(seen, "playlist.updateOrder"), "\"order\":[\"3\",\"1\",\"2\"]}")
+    // Several go in one write.
+    results(replies, list)
+    results(replies, "true")
+    s.move_songs("9", [("3", ""), ("2", "3")])?
+    assert std.text.ends_with(sent_body(seen, "playlist.updateOrder"), "\"order\":[\"3\",\"2\",\"1\"]}")
     // Nothing is written over a list that is not the one on screen, or did not come whole.
     results(replies, list)
-    assert (try s.move_song("9", "1", "7")).is_err()
+    assert (try s.move_songs("9", [("1", "7")])).is_err()
     results(replies, list)
-    assert (try s.move_song("9", "7", "1")).is_err()
+    assert (try s.move_songs("9", [("7", "1")])).is_err()
     results(replies, "{\"data\":[{\"SNG_ID\":\"1\"},{\"SNG_ID\":2}],\"total\":3}")
-    assert (try s.move_song("9", "1", "2")).is_err()
+    assert (try s.move_songs("9", [("1", "2")])).is_err()
     while seen.try_recv() is .Ok(r) { assert !std.text.contains(r.url, "updateOrder") }
 }
 

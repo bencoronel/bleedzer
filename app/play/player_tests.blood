@@ -30,6 +30,7 @@ priv fn seen(out: Vec<PlayerEffect>) -> Vec<str> {
             .Heard(l) => v.push("heard ${l.track} ${l.secs} ${l.whole}"),
             .Prepare { track, .. } => v.push("prepare ${track.id}"),
             .Unprepare => v.push("unprepare"),
+            .Turn => v.push("turn"),
             .Forget => v.push("forget"),
         }
     }
@@ -361,6 +362,93 @@ test "a prepared song is dropped when another one is next" {
     let _ = hand(mut p, .Repeat(.One))
     assert tick_at(mut p, 188000, false, 400) == ["unprepare"]
     assert tick_at(mut p, 189000, false, 500) == []
+}
+
+test "another quality takes over from the same place once it has come, and the next song is asked for after" {
+    let p = playing(3)
+    let _ = open(mut p)
+    p.fetched(p.gen())
+    assert tick_at(mut p, 60000, false, 100) == []
+    assert hand(mut p, .Quality(.Mp3_128)) == []
+    assert tick_at(mut p, 61000, false, 200) == ["prepare 0"]
+    // A change of mind takes it back.
+    let _ = hand(mut p, .Quality(.Flac))
+    assert tick_at(mut p, 62000, false, 300) == ["unprepare"]
+    let _ = hand(mut p, .Quality(.Mp3_128))
+    assert tick_at(mut p, 63000, false, 400) == ["prepare 0"]
+    assert p.ready(2, ReadySong { preview: false, format: "MP3_128", level: 0.5 })
+    assert tick_at(mut p, 64000, false, 500) == ["turn", "seek 64000", "gain 0.5"]
+    assert p.playing().format == "MP3_128" && p.playing().track == .Some(tune("0")) && !p.playing().loading
+    assert tick_at(mut p, 65000, false, 600) == []
+    assert tick_at(mut p, 185000, false, 700) == ["prepare 1"]
+}
+
+test "another quality that Deezer does not have, or comes too late, changes nothing" {
+    let p = playing(3)
+    let _ = open(mut p)
+    p.fetched(p.gen())
+    let _ = hand(mut p, .Quality(.Mp3_128))
+    assert tick_at(mut p, 61000, false, 100) == ["prepare 0"]
+    assert p.ready(1, ReadySong { preview: false, format: "MP3_320", level: 1.0 })
+    assert tick_at(mut p, 62000, false, 200) == ["unprepare"]
+    assert tick_at(mut p, 63000, false, 300) == []
+    let _ = hand(mut p, .Quality(.Mp3_320))
+    assert tick_at(mut p, 64000, false, 400) == ["prepare 0"]
+    assert tick_at(mut p, 181000, false, 500) == ["unprepare", "prepare 1"]
+}
+
+test "a song that is still coming starts again where it is at another quality; previews and stations do not" {
+    let p = playing(2)
+    let _ = open(mut p)
+    let _ = tick_at(mut p, 3000, false, 100)
+    assert hand(mut p, .Quality(.Mp3_128)) == ["play", "load 0 2"]
+    assert open(mut p) == ["begin", "seek 3000"]
+    assert hand(mut p, .Quality(.Mp3_128)) == []
+    let cut = playing(1)
+    let out: Vec<PlayerEffect> = []
+    cut.opened(cut.gen(), .Some(10), true, mut out)
+    assert hand(mut cut, .Quality(.Mp3_128)) == []
+    let live = Player.new(1, true)
+    let _ = hand(mut live, .Play { tracks: [model.Track { id: "r1", title: "radio", stream: "https://r.example/m" }], at: 0, from: .None, total: 1 })
+    let _ = open(mut live)
+    assert hand(mut live, .Quality(.Mp3_128)) == []
+}
+
+/// Two songs in, the second one with the speaker already.
+priv fn ready_for(mut p: Player, n: u64) {
+    let _ = open(mut p)
+    p.fetched(p.gen())
+    let _ = tick_at(mut p, 185000, false, 100)
+    assert p.ready(n, ReadySong { preview: false, format: "FLAC", level: 0.5 })
+}
+
+priv fn turned(mut p: Player) -> Vec<str> {
+    let out: Vec<PlayerEffect> = []
+    p.tick(sound.State { at_ms: 30, total_ms: 200000, ended: false, failed: false, turned: true }, 200, mut out)
+    seen(out)
+}
+
+test "the speaker goes on to the next song by itself, and nothing is loaded" {
+    let p = playing(3)
+    ready_for(mut p, 1)
+    assert turned(mut p) == ["play", "turn", "gain 0.5", "notify song 1"]
+    let now = p.playing()
+    assert now.format == "FLAC" && now.track == .Some(tune("1")) && now.on && !now.loading && now.at_ms == 0
+    // And the one after it is asked for in its turn.
+    assert tick_at(mut p, 185000, false, 300) == ["prepare 2"]
+}
+
+test "Next goes at once to a song that is ready, and what the queue no longer has next is not kept" {
+    let p = playing(4)
+    ready_for(mut p, 1)
+    assert hand(mut p, .Next)[1] == "turn"
+    assert p.playing().track == .Some(tune("1")) && !p.playing().loading
+    let other = playing(4)
+    ready_for(mut other, 1)
+    let _ = hand(mut other, .Drop { row: 1 })
+    // It sounded before the change got there: the right one is loaded over it.
+    assert turned(mut other) == ["play", "load 2 2"]
+    assert !other.ready(1, ReadySong { preview: false, format: "", level: 1.0 })
 }
 
 test "a live station is never prepared" {

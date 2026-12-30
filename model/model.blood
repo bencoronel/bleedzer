@@ -147,8 +147,8 @@ pub enum Ask {
     Save { place: Place, on: bool }
     AddTo { playlist: str, tracks: Vec<str> }
     RemoveFrom { playlist: str, tracks: Vec<str> }
-    /// Puts a song of a playlist right after `after`, or first when that is empty. Answered with `Moved`, also when it fails.
-    MoveSong { playlist: str, track: str, after: str }
+    /// Puts songs of a playlist, one after the other, each right after another one, or first when that is empty. Answered with one `Moved`, also when it fails.
+    MoveSongs { playlist: str, moves: Vec<(str, str)> }
     /// `kind`: 0 anyone sees it, 1 only its owner, 2 others can add to it.
     /// It starts with `tracks`.
     NewPlaylist { title: str, about: str, kind: u64, tracks: Vec<str> = [] }
@@ -199,6 +199,8 @@ pub enum News {
     Notices(Vec<Notice>)
     /// A change that Deezer refused: how the song, or the place in the library, stays.
     Loved { track: str, on: bool }
+    /// Deezer has this heart now.
+    LoveSent { track: str, on: bool }
     Saved { place: Place, on: bool }
     /// The playlist with this id is gone.
     Deleted(str)
@@ -238,6 +240,8 @@ pub enum ToPlayer {
     Move { row: u64, to: u64 }
     /// Leaves only the song that plays.
     Clear
+    /// The queue as it was before a removal; the song that plays goes on.
+    PutBack { tracks: Vec<Track>, at: u64 }
     /// Every song at about the same loudness, as Deezer measures it.
     Even(bool)
     Jump { row: u64 }
@@ -247,8 +251,9 @@ pub enum ToPlayer {
 }
 
 /// From that thread: how it stands now. Sent whenever something other than the place changes, and about once a second.
+/// `format` is what a whole song came as: "FLAC", "MP3_320"... or "".
 @derive(Eq, Show)
-pub struct Playing { pub track: Option<Track> = .None, pub on: bool = false, pub loading: bool = false, pub at_ms: u64 = 0, pub total_ms: u64 = 0, pub volume: f32 = 1.0, pub shuffle: bool = false, pub repeat: Repeat = .Off, pub preview: bool = false }
+pub struct Playing { pub track: Option<Track> = .None, pub on: bool = false, pub loading: bool = false, pub at_ms: u64 = 0, pub total_ms: u64 = 0, pub volume: f32 = 1.0, pub shuffle: bool = false, pub repeat: Repeat = .Off, pub preview: bool = false, pub from: Option<Place> = .None, pub format: str = "" }
 
 pub enum Told {
     Now(Playing)

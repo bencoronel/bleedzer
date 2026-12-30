@@ -5,8 +5,8 @@ pub enum LoaderJob {
     SignIn(str)
     SignOut
     Load { gen: u64, track: model.Track, quality: model.Quality }
-    /// Fetch this and keep it: its `Load` starts from what is here.
-    Prepare { track: model.Track, quality: model.Quality }
+    /// Fetch this and keep it: its `Load` starts from what is here. Once whole it is handed over as `Ready`, with the same `n`.
+    Prepare { n: u64, track: model.Track, quality: model.Quality }
     /// A play that ended, to be told to Deezer.
     Heard(deezer.Listen)
     /// Stop fetching.
@@ -14,11 +14,16 @@ pub enum LoaderJob {
     Quit
 }
 
+/// How a prepared song came, as in `Opened`.
+pub struct ReadySong { pub preview: bool, pub format: str, pub level: f32 }
+
 pub enum LoaderNews {
     /// `format` is what a whole song came as, "" for anything else; `level` as in `deezer.Source`.
     Opened { gen: u64, size: Option<u64>, preview: bool, format: str, level: f32 }
     Bytes { gen: u64, bytes: Vec<u8> }
     End { gen: u64 }
+    /// All of the song that was prepared.
+    Ready { n: u64, song: ReadySong, bytes: Vec<u8> }
     /// `with` goes in the hole of `why`.
     Broke { gen: u64, why: str, with: str }
 }
@@ -61,9 +66,9 @@ pub fn loader_on(jobs: std.sync.Channel<LoaderJob>, news: std.sync.Channel<Loade
                     deezer.Failed { why, with, .. } => { let _ = news.try_send(.Broke { gen, why, with }) }
                 }
             }
-            .Prepare { track, quality } => {
+            .Prepare { n, track, quality } => {
                 // A newer job always wins over preparing.
-                if later.is_empty() { prepare_song(mut session, mut waiting, track, quality, jobs, news, mut later) }
+                if later.is_empty() { prepare_song(mut session, mut waiting, n, track, quality, jobs, news, mut later) }
             }
             .Heard(listen) => report_heard(mut session, mut waiting, listen),
             .Drop => {}
@@ -104,9 +109,9 @@ priv fn pour(move source: deezer.Source, gen: u64, jobs: std.sync.Channel<Loader
     got?
 }
 
-/// Fetches `track` into memory until its `Load` comes, and goes on with it from there. A failure is
+/// Fetches `track` into memory and hands it over as `Ready`. If its `Load` comes before, it goes on with it from there. A failure is
 /// silent: the song is then loaded the usual way. Anything else that arrives drops it and goes to `later`.
-priv fn prepare_song(mut session: deezer.Session, mut waiting: Vec<deezer.Listen>, track: model.Track, quality: model.Quality, jobs: std.sync.Channel<LoaderJob>, news: std.sync.Channel<LoaderNews>, mut later: std.VecDeque<LoaderJob>) needs { net.Http, std.sys.Random } {
+priv fn prepare_song(mut session: deezer.Session, mut waiting: Vec<deezer.Listen>, n: u64, track: model.Track, quality: model.Quality, jobs: std.sync.Channel<LoaderJob>, news: std.sync.Channel<LoaderNews>, mut later: std.VecDeque<LoaderJob>) needs { net.Http, std.sys.Random } {
     let source = try { session.source(track, quality)? } catch { deezer.Failed { .. } => return }
     let held = std.bytes.Bytes.new()
     let more = true
@@ -121,6 +126,12 @@ priv fn prepare_song(mut session: deezer.Session, mut waiting: Vec<deezer.Listen
                 }
             }
             continue
+        }
+        if !more && jobs.len() == 0 {
+            let song = ReadySong { preview: source.preview, format: source.format.clone(), level: source.level }
+            source.close()
+            let _ = news.try_send(.Ready { n, song, bytes: held.into_vec() })
+            break
         }
         let job: LoaderJob = jobs.recv() catch { std.sync.ChannelClosed => .Quit }
         match move job {

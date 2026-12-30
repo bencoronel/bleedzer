@@ -26,10 +26,12 @@ pub enum PlayerEffect {
     Load { gen: u64, track: model.Track, quality: model.Quality }
     /// Drop what sounds and fetch nothing.
     Unload
-    /// Fetch the song that comes next and keep it: its `Load` starts from that.
-    Prepare { track: model.Track, quality: model.Quality }
+    /// Fetch the song that comes next and keep it: its `Load` starts from that, or `Turn` once it is `ready`.
+    Prepare { n: u64, track: model.Track, quality: model.Quality }
     /// It is no longer the next one.
     Unprepare
+    /// Go to the prepared song, if the speaker has not done so by itself.
+    Turn
     /// Delete the queue and the places in episodes that are kept between runs.
     Forget
     /// Its bytes are coming.
@@ -72,12 +74,14 @@ pub struct Player {
     priv sounded_ms: u64 = 0
     priv volume: f32 = 1.0
     priv quality: model.Quality = .Flac
+    /// The one the song that plays was asked for at.
+    priv at_quality: model.Quality = .Flac
     priv preview: bool = false
     priv retried: bool = false
     priv failures: u64 = 0
     priv told_ms: u64 = 0
     priv notified: str = ""
-    priv notifications: bool = true
+    priv notifications: bool = false
     priv curve: u64 = 1
     /// The play that goes on, with `track` "" when there is none to tell, and how long it has sounded.
     priv listen: deezer.Listen = deezer.Listen { track: "" }
@@ -86,11 +90,18 @@ pub struct Player {
     priv wall: u64 = 0
     /// Ids queued by hand: they are not from `from`.
     priv by_hand: std.Set<str> = []
+    /// The `from` a `Clear` let go of, for `PutBack`.
+    priv cleared: Option<model.Place> = .None
     /// All of the song that plays has come.
     priv fetched: bool = false
     /// The song the loader was asked to prepare, and at what quality.
     priv ahead: Option<model.Track> = .None
     priv ahead_quality: model.Quality = .Flac
+    /// It is the song that plays, at another quality, and not the next one.
+    priv swap: bool = false
+    /// The number of that request, and how the song came once the speaker has it.
+    priv ahead_n: u64 = 0
+    priv ready: Option<ReadySong> = .None
     /// There has been a queue, so an empty one at the end is the person's doing.
     priv had: bool = false
     /// What brings the song that plays to the loudness of the rest, and whether that is wanted.
@@ -110,7 +121,7 @@ pub fn Player.busy(p: Player) -> bool { p.on || p.loading }
 pub fn Player.gen(p: Player) -> u64 { p.gen }
 
 pub fn Player.playing(p: Player) -> model.Playing {
-    model.Playing { track: p.q.current(), on: p.on, loading: p.loading, at_ms: p.at_ms, total_ms: p.total_ms, volume: p.volume, shuffle: p.q.shuffle, repeat: p.q.repeat, preview: p.preview }
+    model.Playing { track: p.q.current(), on: p.on, loading: p.loading, at_ms: p.at_ms, total_ms: p.total_ms, volume: p.volume, shuffle: p.q.shuffle, repeat: p.q.repeat, preview: p.preview, from: p.from.clone(), format: p.listen.format.clone() }
 }
 
 pub fn Player.clock(mut p: Player, wall_s: u64) { p.wall = wall_s }
@@ -189,6 +200,7 @@ pub fn Player.command(mut p: Player, move msg: model.ToPlayer, mut out: Vec<Play
         }
         .Play { tracks, at, from, total } => {
             p.from = from
+            p.cleared = .None
             p.by_hand = []
             p.total = total
             p.got = tracks.len()
@@ -265,19 +277,41 @@ pub fn Player.command(mut p: Player, move msg: model.ToPlayer, mut out: Vec<Play
         .Clear => {
             p.q.clear()
             // What is left has no list to go on with.
-            p.from = .None
+            p.cleared = std.mem.replace(mut p.from, .None)
             p.tell_queue(mut out)
         }
+        .PutBack { tracks, at } => p.put_back(move tracks, at, mut out),
         .Drop { row } => {
             let step = p.q.drop_row(row)
             p.follow(step, mut out)
             p.tell_queue(mut out)
         }
-        .Quality(quality) => p.quality = quality,
+        .Quality(quality) => {
+            p.quality = quality
+            // One that is still coming starts again from where it is; a whole one goes on until the other is here (`look_ahead`).
+            if p.loaded && !p.fetched && p.can_swap() { p.load(p.at_ms, mut out) }
+        }
         .Raise => out.push(.Tell(.Raise)),
         .Quit => {}
     }
     p.tell(mut out)
+}
+
+/// Takes the queue back to `tracks` around the song that plays; one that was not in them is of another list.
+priv fn Player.put_back(mut p: Player, move tracks: Vec<model.Track>, at: u64, mut out: Vec<PlayerEffect>) {
+    let row = at
+    if p.q.current() is .Some(t) {
+        let found: Option<u64> = .None
+        for i in 0..tracks.len() { if tracks[i].id == t.id && (found.is_none() || i == at) { found = .Some(i) } }
+        let .Some(here) = found else { return }
+        row = here
+    } else {
+        p.at_ms = 0
+        p.total_ms = if at < tracks.len() { tracks[at].ms } else { 0 }
+    }
+    p.q.put_back(tracks, row)
+    if p.from.is_none() { p.from = std.mem.replace(mut p.cleared, .None) }
+    p.tell_queue(mut out)
 }
 
 /// The loader has the song of `gen` open. `level` is what brings it to the loudness of the rest.
@@ -288,8 +322,21 @@ pub fn Player.opened(mut p: Player, gen: u64, size: Option<u64>, preview: bool, 
         out.push(.Gain(p.gain()))
     }
     p.loading = false
-    p.preview = preview
     out.push(.Begin { size })
+    p.sounds(preview, mut out)
+    p.tell(mut out)
+}
+
+/// The song that was asked for as `n` is whole. Whether it is still the next one.
+pub fn Player.ready(mut p: Player, n: u64, move song: ReadySong) -> bool {
+    if p.ahead.is_none() || n != p.ahead_n { return false }
+    p.ready = .Some(song)
+    true
+}
+
+/// The speaker has the song: takes it to its place, and says which one it is.
+priv fn Player.sounds(mut p: Player, preview: bool, mut out: Vec<PlayerEffect>) {
+    p.preview = preview
     // A preview is 30 s: a place past them would end it at once.
     if p.resume_ms > 0 && (!preview || p.resume_ms < 30_000) { out.push(.Seek(p.resume_ms)) }
     if p.q.current() is .Some(t) {
@@ -298,7 +345,6 @@ pub fn Player.opened(mut p: Player, gen: u64, size: Option<u64>, preview: bool, 
             out.push(.Notify(note_of(t)))
         }
     }
-    p.tell(mut out)
 }
 
 /// The song, who sings it, and the album below unless it is a single named after it.
@@ -339,6 +385,16 @@ pub fn Player.broke(mut p: Player, gen: u64, why: str, mut out: Vec<PlayerEffect
 /// Where the speaker is, asked often. `now_ms` paces what the window hears.
 pub fn Player.tick(mut p: Player, state: sound.State, now_ms: u64, mut out: Vec<PlayerEffect>) {
     if !p.loaded || p.loading { return }
+    // The next song sounds already: `load` finds it `ready`. If the queue has changed since, it loads the right one.
+    if state.turned {
+        p.failures = 0
+        p.mark(true)
+        let step = p.q.next(true)
+        p.follow(step, mut out)
+        p.tell_queue(mut out)
+        p.tell(mut out)
+        return
+    }
     if state.failed {
         p.broke(p.gen, "it cannot be decoded.", mut out)
         return
@@ -382,23 +438,55 @@ pub fn Player.tick(mut p: Player, state: sound.State, now_ms: u64, mut out: Vec<
     if p.loaded && !p.loading { p.look_ahead(mut out) }
 }
 
+/// Whether the song that plays was asked for at another quality than the one wanted now, and comes in more than one.
+priv fn Player.can_swap(p: Player) -> bool {
+    let song = if p.q.current() is .Some(t) { t.stream == "" } else { false }
+    song && !p.preview && p.at_quality != p.quality
+}
+
+/// The song that plays has come at the quality wanted now: goes on with that one from the same place.
+priv fn Player.change_over(mut p: Player, mut out: Vec<PlayerEffect>) {
+    let .Some(song) = std.mem.replace(mut p.ready, .None) else { return }
+    p.ahead = .None
+    p.at_quality = p.quality
+    // Deezer has no other for this song.
+    if song.preview || song.format == p.listen.format { out.push(.Unprepare); return }
+    p.listen.format = song.format.clone()
+    out.push(.Turn)
+    out.push(.Seek(p.at_ms))
+    if song.level != p.level {
+        p.level = song.level
+        out.push(.Gain(p.gain()))
+    }
+    p.tell(mut out)
+}
+
 /// Asks for the next song near the end of this one, and takes it back if another one is next now.
+/// Before that, for this one again if its quality is not the one wanted.
 priv fn Player.look_ahead(mut p: Player, mut out: Vec<PlayerEffect>) {
+    let near = p.total_ms > 0 && p.at_ms + PLAYER_AHEAD_MS >= p.total_ms
+    let swap = p.fetched && !near && p.can_swap()
     let next: Option<model.Track> = .None
-    if p.q.upcoming() is .Some(t) {
+    if swap { next = p.q.current() } else if p.q.upcoming() is .Some(t) {
         // A live station never ends: it cannot be fetched whole.
         if !live(t) { next = .Some(t.clone()) }
     }
     if p.ahead is .Some(_) {
-        if p.ahead == next && p.ahead_quality == p.quality { return }
+        if p.ahead == next && p.ahead_quality == p.quality && p.swap == swap {
+            if swap { p.change_over(mut out) }
+            return
+        }
         p.ahead = .None
+        p.ready = .None
         out.push(.Unprepare)
     }
-    if !p.fetched || p.total_ms == 0 || p.at_ms + PLAYER_AHEAD_MS < p.total_ms { return }
+    if !swap && (!p.fetched || !near) { return }
     if next is .Some(t) {
         p.ahead = .Some(t.clone())
         p.ahead_quality = p.quality
-        out.push(.Prepare { track: t.clone(), quality: p.quality })
+        p.swap = swap
+        p.ahead_n += 1
+        out.push(.Prepare { n: p.ahead_n, track: t.clone(), quality: p.quality })
     }
 }
 
@@ -560,11 +648,14 @@ priv fn Player.start_listen(mut p: Player, track: model.Track) {
 priv fn Player.load(mut p: Player, from_ms: u64, mut out: Vec<PlayerEffect>) {
     let .Some(track) = p.q.current() else { return }
     p.gen += 1
+    p.at_quality = p.quality
     p.loaded = true
     p.loading = true
     p.preview = false
     p.fetched = false
-    // The loader gets this `Load` and sees for itself whether it is the one it has.
+    // Without it, the loader gets this `Load` and sees for itself whether it is the one it has.
+    let had = std.mem.replace(mut p.ready, .None)
+    let ready = if p.ahead == .Some(track.clone()) && p.ahead_quality == p.quality { had } else { Option<ReadySong>.None }
     p.ahead = .None
     // A second try is the same play.
     if p.listen.track == "" { p.start_listen(track) }
@@ -575,6 +666,18 @@ priv fn Player.load(mut p: Player, from_ms: u64, mut out: Vec<PlayerEffect>) {
     p.sounded_ms = 0
     p.total_ms = track.ms
     if p.on { out.push(.Play) } else { out.push(.Pause) }
+    if ready is .Some(song) {
+        out.push(.Turn)
+        p.loading = false
+        p.fetched = true
+        p.listen.format = song.format.clone()
+        if song.level != p.level {
+            p.level = song.level
+            out.push(.Gain(p.gain()))
+        }
+        p.sounds(song.preview, mut out)
+        return
+    }
     out.push(.Load { gen: p.gen, track, quality: p.quality })
 }
 
@@ -587,6 +690,7 @@ priv fn Player.unload(mut p: Player, mut out: Vec<PlayerEffect>) {
     p.preview = false
     p.fetched = false
     p.ahead = .None
+    p.ready = .None
     p.at_ms = 0
     p.total_ms = 0
     p.on = false

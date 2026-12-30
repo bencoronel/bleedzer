@@ -13,13 +13,14 @@ priv fn prepared(replies: std.sync.Channel<net.Response>, seen: std.sync.Channel
     let waiting: Vec<deezer.Listen> = []
     let out: Vec<str> = []
     let later = std.VecDeque.new<LoaderJob>()
-    prepare_song(mut session, mut waiting, episode("e1"), .Flac, jobs, news, mut later)
+    prepare_song(mut session, mut waiting, 9, episode("e1"), .Flac, jobs, news, mut later)
     while later.pop_front() is .Some(job) { out.push(if job is .Load { .. } { "load back" } else { "job back" }) }
     while news.try_recv() is .Ok(n) {
         out.push(match n {
             .Opened { gen, .. } => "opened $gen",
             .Bytes { bytes, .. } => "bytes ${bytes.len()}",
             .End { .. } => "end",
+            .Ready { n, bytes, .. } => "ready $n ${bytes.len()}",
             .Broke { .. } => "broke",
         })
     }
@@ -41,6 +42,8 @@ test "a prepared song goes on from what is here, and another one drops it" {
         // The play that has just ended does not drop it.
         assert prepared(replies, seen, .Load { gen: 6, track: episode("e1"), quality: .Flac }, true).slice(0, 1) == ["opened 6"]
         assert prepared(replies, seen, .Load { gen: 5, track: episode("e2"), quality: .Flac }) == ["load back", "asked 1"]
+        // With nothing else to do, it is handed over whole.
+        assert loaded(replies, [.Prepare { n: 3, track: episode("e1"), quality: .Flac }]) == ["ready 3 5"]
     }
 }
 
@@ -52,6 +55,7 @@ priv fn news_words(news: std.sync.Channel<LoaderNews>) -> Vec<str> {
             .Opened { gen, .. } => "opened $gen",
             .Bytes { bytes, .. } => "bytes ${bytes.len()}",
             .End { .. } => "end",
+            .Ready { n, bytes, .. } => "ready $n ${bytes.len()}",
             .Broke { .. } => "broke",
         })
     }

@@ -13,10 +13,10 @@ priv fn has_newer(line: std.VecDeque<model.Ask>) -> bool {
     false
 }
 
-/// Reads that only fill in what is not on screen.
+/// Reads that only fill in what is not on screen, and hearts, which the window shows already.
 priv fn can_wait(a: model.Ask) -> bool {
     if a is .Open { place, from } { return from == 0 && (place == .Playlists || place == .Albums || place == .Artists || place == .Podcasts) }
-    a is .Notices || a is .Records(_)
+    a is .Notices || a is .Records(_) || a is .Love { .. }
 }
 
 /// The next to answer: a page that the person looks at goes before the reads that can wait.
@@ -24,26 +24,86 @@ priv fn can_wait(a: model.Ask) -> bool {
 priv fn next_of(mut line: std.VecDeque<model.Ask>) -> Option<model.Ask> {
     let held: Vec<model.Ask> = []
     while line.get(0) is .Some(a) && can_wait(a) { if line.pop_front() is .Some(x) { held.push(move x) } }
-    let look = if line.get(0) is .Some(a) { a is .Look(_) } else { false }
+    // The favorite songs are read once the hearts are in.
+    let hearts = held.any({ a => a is .Love { .. } })
+    let look = if line.get(0) is .Some(a) { if a is .Look(p) { p != .Loved || !hearts } else { false } } else { false }
     let first: Option<model.Ask> = if look { line.pop_front() } else { .None }
     while !held.is_empty() { if (try held.pop()) is .Ok(x) { if !look || !(x is .Records(_)) { line.push_front(move x) } } }
     if look { first } else { line.pop_front() }
 }
 
+/// The hearts that did not reach Deezer, in order, and when to try them again.
+priv struct Later { hearts: Vec<(str, bool)> = [], due: u64 = 0, told: bool = false }
+
+/// How long the hearts wait for the network, in nanoseconds.
+priv const RETRY: u64 = 30_000_000_000
+/// How long hearts are still sent for after `Quit`: the window keeps the rest for the next run.
+priv const LAST_HEARTS: u64 = 1_500_000_000
+
+/// What would be lost if the app closed without it, or what that needs.
+priv fn is_change(a: model.Ask) -> bool {
+    match a {
+        .SignIn(_) | .SignInAgain | .SignOut | .Save { .. } | .AddTo { .. } | .RemoveFrom { .. } | .MoveSongs { .. } | .NewPlaylist { .. } | .EditPlaylist { .. } | .DeletePlaylist(_) | .Dislike(_) | .Ban { .. } | .Set(_) | .NoticeRead(_) => true
+        _ => false
+    }
+}
+
+/// With `Quit` in the line, only the changes are left before it, and the hearts after them. False when there is none.
+priv fn wind_up(mut line: std.VecDeque<model.Ask>) -> bool {
+    let quits = false
+    for i in 0..line.len() { if line.get(i) is .Some(a) && a is .Quit { quits = true } }
+    if !quits { return false }
+    let hearts: Vec<model.Ask> = []
+    let changes: Vec<model.Ask> = []
+    while line.pop_front() is .Some(a) {
+        if a is .Quit { break }
+        if a is .Love { .. } { hearts.push(move a) } else if is_change(a) { changes.push(move a) }
+    }
+    for a in move changes { line.push_back(move a) }
+    for a in move hearts { line.push_back(move a) }
+    line.push_back(.Quit)
+    true
+}
+
 /// Returns on `Quit` or when `inbox` is closed. A failure is told and the loop goes on.
-pub fn library_on(inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>, wake: () -> ()) needs { net.Http } {
+pub fn library_on(inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>, wake: () -> (), retry: u64 = RETRY) needs { net.Http } {
     let s = Session.open("")
     let line = std.VecDeque.new<model.Ask>()
+    let later = Later {}
+    // When `Quit` came, or 0.
+    let quit_at: u64 = 0
     loop {
+        if !later.hearts.is_empty() && quit_at == 0 {
+            let now: u64 = std.perf.now_ns()
+            if now < later.due && line.is_empty() {
+                match inbox.recv_timeout(later.due - now) {
+                    .Ok(a) => line.push_back(move a)
+                    .Err(e) => if e is .Closed { return }
+                }
+            }
+            if std.perf.now_ns() >= later.due {
+                let back = std.mem.replace(mut later.hearts, [])
+                for i in 0..back.len() { let h = back[back.len() - 1 - i]; line.push_front(.Love { track: h.0.clone(), on: h.1 }) }
+            }
+            if line.is_empty() { continue }
+        }
         if line.is_empty() { line.push_back(inbox.recv() catch { std.sync.ChannelClosed => return }) }
         while inbox.try_recv() is .Ok(a) { line.push_back(move a) }
+        if quit_at == 0 && wind_up(mut line) { quit_at = std.perf.now_ns() }
         let .Some(ask) = next_of(mut line) else { return }
+        if ask is .Love { track, on } {
+            if quit_at > 0 && std.perf.now_ns() - quit_at > LAST_HEARTS { continue }
+            // Behind those that wait: the last one given to a song has to be the last to arrive.
+            if !later.hearts.is_empty() { later.hearts.push((track.clone(), on)); continue }
+        }
+        // The window asks for them again once someone is in.
+        if ask is .SignIn(_) || ask is .SignInAgain || ask is .SignOut { later = Later {} }
         if ask is .Look(place) {
             // On a slow network the person may be several pages ahead by now, or gone.
             if has_newer(line) { continue }
             ask = .Open { place: place.clone(), from: 0 }
         }
-        if !serve(mut s, move ask, news, wake) { return }
+        if !serve(mut s, move ask, news, wake, mut later, retry) { return }
     }
 }
 
@@ -66,7 +126,7 @@ priv fn Session.greet(mut s: Session, news: std.sync.Channel<model.News>, wake: 
 }
 
 /// False when asked to stop.
-priv fn serve(mut s: Session, move ask: model.Ask, news: std.sync.Channel<model.News>, wake: () -> ()) -> bool needs { net.Http } {
+priv fn serve(mut s: Session, move ask: model.Ask, news: std.sync.Channel<model.News>, wake: () -> (), mut later: Later, retry: u64) -> bool needs { net.Http } {
     let place: Option<model.Place> = .None
     if ask is .Open { place: p, .. } { place = .Some(p.clone()) }
     try {
@@ -96,10 +156,19 @@ priv fn serve(mut s: Session, move ask: model.Ask, news: std.sync.Channel<model.
             }
             .Love { track, on } => {
                 if (try s.love(track, on)) is .Err(e) {
-                    tell(news, .Loved { track: track.clone(), on: !on }, wake)
+                    if e.network && s.arl != "" {
+                        later.hearts.push((track.clone(), on))
+                        later.due = std.perf.now_ns() + retry
+                        if !later.told { tell(news, .Done("No connection: your favorites will be sent when it's back"), wake) }
+                        later.told = true
+                        return true
+                    }
+                    // Without a session it was not refused: the window asks again after the next sign-in.
+                    if !e.signed_out && s.arl != "" { tell(news, .Loved { track: track.clone(), on: !on }, wake) }
                     fail e.clone()
                 }
-                tell(news, .Done(if on { "Added to Favorites" } else { "Removed from Favorites" }), wake)
+                later.told = false
+                tell(news, .LoveSent { track: track.clone(), on }, wake)
             }
             .Save { place: what, on } => {
                 if (try s.save(what, on)) is .Err(e) {
@@ -123,11 +192,11 @@ priv fn serve(mut s: Session, move ask: model.Ask, news: std.sync.Channel<model.
                     }
                 }
             }
-            .MoveSong { playlist, track, after } => {
-                let done = try s.move_song(playlist, track, after)
+            .MoveSongs { playlist, moves } => {
+                let done = try s.move_songs(playlist, moves)
                 tell(news, .Moved, wake)
                 if done is .Err(e) {
-                    // The window moved the row already: show the list as Deezer has it.
+                    // The window moved the rows already: show the list as Deezer has it.
                     if !e.signed_out { tell(news, .Here(s.page(.Playlist(playlist.clone()), 0)?), wake) }
                     fail Failed { why: e.why.clone(), with: e.with.clone(), signed_out: e.signed_out, code: e.code.clone() }
                 }

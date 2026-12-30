@@ -64,6 +64,7 @@ priv fn deck_loop(move speaker: sound.Speaker, inbox: std.sync.Channel<model.ToP
                         player.fetched(gen)
                     }
                 }
+                .Ready { n, song, bytes } => { if player.ready(n, move song) { speaker.append(bytes.view_of()) } }
                 .Broke { gen, why, with } => player.broke(gen, why, mut out, with),
             }
             // `Begin` has to reach the speaker before the bytes that follow it.
@@ -109,9 +110,13 @@ priv fn deck_carry(speaker: sound.Speaker, media: Option<desk.Media>, told: std.
                 speaker.begin(.None)
                 let _ = jobs.try_send(.Drop)
             }
-            .Prepare { track, quality } => { let _ = jobs.try_send(.Prepare { track, quality }) }
-            // `Drop` ends the preparing too.
-            .Unprepare => { let _ = jobs.try_send(.Drop) }
+            .Prepare { n, track, quality } => { let _ = jobs.try_send(.Prepare { n, track, quality }) }
+            .Unprepare => {
+                speaker.unappend()
+                // `Drop` ends the preparing too.
+                let _ = jobs.try_send(.Drop)
+            }
+            .Turn => speaker.turn(),
             .Forget => {
                 try {
                     forget_queue()?
