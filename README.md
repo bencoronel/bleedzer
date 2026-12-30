@@ -5,7 +5,7 @@
 <p align="center">An unofficial Deezer player for Linux, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
 <p align="center">
-  <a href="#install">Install</a> · <a href="#whats-next">What's next</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#build">Build</a>
+  <a href="#install">Install</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#build">Build</a>
 </p>
 
 <p align="center"><img src="docs/home.png" alt="The start page in the dark theme"></p>
@@ -17,6 +17,7 @@
 
 - Search, Flow, mixes, podcasts and live radio
 - Favorites and playlists you can edit and reorder
+- Right-click menus, picking several songs, dragging them to a playlist or the queue, and undo
 - Synced lyrics
 - Media keys, notifications and a tray icon
 - Light and dark themes, in English and Spanish
@@ -25,13 +26,9 @@ Whole songs need a Deezer account, within the limits of its plan. Without one yo
 
 | Album, in the light theme | Lyrics | Queue |
 | :---: | :---: | :---: |
-| <img src="docs/album.png" alt="An album in the light theme"> | <img src="docs/lyrics.png" alt="Lyrics that follow the song"> | <img src="docs/queue.png" alt="The queue, with handles to reorder it"> |
+| <img src="docs/album.png" alt="An album in the light theme"> | <img src="docs/lyrics.png" alt="Lyrics that follow the song"> | <img src="docs/queue.png" alt="The queue, beside a playlist"> |
 
 <sub>The music in the screenshots is made up.</sub>
-
-## What's next
-
-The interface currently mimics Deezer's web player. The plan is to replace it with one that feels native to the desktop, with right-click menus throughout and other things you expect from a desktop app.
 
 ## Install
 
@@ -70,9 +67,27 @@ To update, repeat step 2. To uninstall, run `tools/install.sh --remove`.
 | `Ctrl` + `↑` / `↓` | Volume |
 | `M` / `S` / `R` | Mute / shuffle / repeat |
 | `L` / `Q` | Lyrics / queue |
-| `Ctrl` + `K` | Search |
+| `Ctrl` + `K` or `/` | Search |
+| `Alt` + `←` / `→` | Back and forward between pages |
+| `Ctrl` + `B` | Fold the sidebar |
+| `Ctrl` + `N` | New playlist |
 | `Ctrl` + `,` | Settings |
 | `Ctrl` + `+` / `-` / `0` | Interface size |
+| `?` | All the shortcuts |
+
+In a list of songs:
+
+| Key | Action |
+| --- | --- |
+| `Ctrl` + click, `Shift` + click | Pick one more, or up to there |
+| `Ctrl` + `A` | Pick all |
+| `Enter` | Play |
+| `Del` | Remove from your playlist or the queue |
+| `Alt` + `↑` / `↓` | Move in your playlist or the queue |
+| `Shift` + `F10` | Open the menu |
+| `Ctrl` + `Z` | Undo |
+
+On a button you reached with `Tab`, `Space` presses it.
 
 ## Privacy
 
