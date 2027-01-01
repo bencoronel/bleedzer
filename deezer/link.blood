@@ -42,11 +42,11 @@ pub fn link_of(link: str) -> Option<Linked> {
 /// The address of a place on Deezer's web, or "".
 pub fn link_to(p: model.Place) -> str {
     let (kind, id) = match p { .Album(id) => ("album", id.clone()), .Artist(id) => ("artist", id.clone()), .Playlist(id) => ("playlist", id.clone()), .Show(id) => ("show", id.clone()), _ => ("", "") }
-    if digits(id) { "https://www.deezer.com/$kind/$id" } else { "" }
+    if digits(id) { "$SITE/$kind/$id" } else { "" }
 }
 
 /// The same of a song; one the person uploaded has none.
-pub fn song_link(id: str) -> str { if digits(id) { "https://www.deezer.com/track/$id" } else { "" } }
+pub fn song_link(id: str) -> str { if digits(id) { "$SITE/track/$id" } else { "" } }
 
 priv fn nowhere() -> Failed { Failed { why: "That link doesn't lead to anything on Deezer" } }
 
@@ -60,7 +60,7 @@ pub fn Session.follow(mut s: Session, link: str) -> model.Place needs { net.Http
             .To(place) => return place.clone(),
             .Song(id) => {
                 let r = s.call("song.getListData", "{\"sng_ids\":[${quoted(id)}]}")?
-                let albums = all(r, "data", { d => text(d, "ALB_ID") })
+                let albums = all(r, "data", { d => record(d).0 })
                 if albums.len() == 0 || !digits(albums[0]) { break }
                 return .Album(albums[0].clone())
             }

@@ -50,22 +50,11 @@ priv fn device(d: std.json.Value) -> model.Device {
     model.Device { id: text(d, "USER_DEVICE_SERIAL_ID"), name, added: day(text(d, "DATE")), last: day(text(d, "LAST_CONNECTION")) }
 }
 
-priv fn two(n: str) -> str { if n.len() == 1 { "0$n" } else { n.clone() } }
-
 /// "1990-5-3" as 03/05/1990, or "".
 priv fn birthday(d: str) -> str {
     let p = d.split("-")
     if p.len() != 3 || d.starts_with("0000") { return "" }
-    "${two(p[2])}/${two(p[1])}/${p[0]}"
-}
-
-/// 03/05/1990 as 1990-05-03, or "" when there is no such day or it is not written so.
-pub fn iso_day(shown: str) -> str {
-    let p = shown.trim().split("/")
-    if p.len() != 3 { return "" }
-    let iso = "${p[2]}-${two(p[1])}-${two(p[0])}"
-    if (try std.time.parse_date(iso)) is .Ok(d) { if d.year >= 1900 { return iso } }
-    ""
+    "${model.two(p[2])}/${model.two(p[1])}/${p[0]}"
 }
 
 /// All of it, asked for again.
@@ -99,7 +88,7 @@ priv fn yes(v: std.json.Value, why: str) fails { Failed } {
 /// What the web does after saving another language. It is saved already, so a failure here is not told.
 priv fn Session.visit_lang(s: Session, lang: str) -> bool needs { net.Http } {
     if !plain(lang) { return false }
-    try { exchange(net.Request { url: "https://www.deezer.com/lang?lang=$lang&redirect=/account", headers: [("Cookie", "arl=${s.arl}; sid=${s.sid}")] })?.status < 400 } catch { Failed { .. } => false }
+    try { exchange(net.Request { url: "$SITE/lang?lang=$lang&redirect=/account", headers: [("Cookie", "arl=${s.arl}; sid=${s.sid}")] })?.status < 400 } catch { Failed { .. } => false }
 }
 
 pub fn Session.set_own(mut s: Session, change: model.OwnChange) needs { net.Http } fails { Failed } {
@@ -107,7 +96,7 @@ pub fn Session.set_own(mut s: Session, change: model.OwnChange) needs { net.Http
     match change {
         .Who { name, born, sex, lang } => {
             let user: Vec<str> = []
-            if born != "" { user.push("\"BIRTHDAY\":${quoted(iso_day(born))}") }
+            if born != "" { user.push("\"BIRTHDAY\":${quoted(model.iso_day(born))}") }
             if sex != "" { user.push("\"SEX\":${quoted(sex)}") }
             if name != "" { user.push("\"BLOG_NAME\":${quoted(name)}") }
             let more = if lang == "" { "" } else { ",\"LANG\":${quoted(lang)}" }

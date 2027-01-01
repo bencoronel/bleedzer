@@ -1,0 +1,190 @@
+/// What is remembered between runs.
+namespace store
+
+/// How far the window's scale goes, how narrow and wide the sidebar can be made and how it comes, and the steepest volume curve.
+pub const ZOOM_MIN: f32 = 0.75
+pub const ZOOM_MAX: f32 = 1.6
+pub const SIDE_MIN: f32 = 190.0
+pub const SIDE_MAX: f32 = 360.0
+pub const SIDEBAR_W: f32 = 236.0
+pub const CURVE_MAX: u64 = 99
+
+
+/// What the person chose. Everything else that is kept comes of using the app.
+@derive(Eq)
+pub struct Choices {
+    /// Every song at about the same loudness.
+    pub even: bool = true
+    pub quality: model.Quality = .Flac
+    pub zoom: f32 = 1.0
+    pub notifications: bool = false
+    /// The sidebar shows only its icons, and how wide it is when it does not.
+    pub folded: bool = false
+    pub side_wide: f32 = SIDEBAR_W
+    /// What is under "Quick access". Flow is there from the start.
+    pub pins: Vec<model.Card> = []
+    pub flow_pinned: bool = true
+    /// These sections of the sidebar show only their heading.
+    pub shut_quick: bool = false
+    pub shut_lists: bool = false
+    /// The volume to this power is the gain; 1 is linear.
+    pub curve: u64 = 1
+    pub close_to_tray: bool = false
+    pub start_in_tray: bool = false
+    pub tone: Tone = .Lava
+    pub light: bool = false
+    pub lang: model.Lang = .En
+    /// The queue stands beside the page.
+    pub queue_open: bool = false
+    /// New versions put themselves in place.
+    pub update: bool = true
+}
+
+pub struct Settings {
+    pub volume: f32 = 1.0
+    pub shuffle: bool = false
+    pub repeat: model.Repeat = .Off
+    pub page: model.Place = .Home
+    pub width: f32 = 1280.0
+    pub height: f32 = 820.0
+    pub chosen: Choices = Choices {}
+}
+
+// The file's own shape, so that model needs no JSON derives.
+@derive(std.Json)
+priv struct SettingsFile {
+    volume: f32 = 1.0
+    even_volume: bool = true
+    quality: str = "flac"
+    zoom: f32 = 1.0
+    width: f32 = 1280.0
+    height: f32 = 820.0
+    shuffle: bool = false
+    repeat: str = "off"
+    page: str = "home"
+    notifications: bool = false
+    folded: bool = false
+    pins: Vec<PinFile> = []
+    volume_curve: u64 = 1
+    close_to_tray: bool = false
+    start_in_tray: bool = false
+    color: str = "lava"
+    light: bool = false
+    // "" until the person has run it once: then the system says.
+    lang: str = ""
+    flow_pinned: bool = true
+    shut_quick: bool = false
+    shut_lists: bool = false
+    side_width: f32 = SIDEBAR_W
+    queue_open: bool = false
+    update: bool = true
+}
+
+@derive(std.Json)
+priv struct PinFile { place: str = "", title: str = "", sub: str = "", cover: str = "", round: bool = false }
+
+/// The language of the system.
+priv fn system_lang() -> model.Lang needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { return model.lang_named(v) } }
+    }
+    .En
+}
+
+/// A missing or broken file means the defaults; a broken one is left as `settings.json.broken`.
+pub fn Settings.load() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let lang = system_lang()
+    if read<SettingsFile>(settings_dir(), "settings.json", 65536) is .Some(f) { return settings_of(f, lang) }
+    set_aside(settings_dir(), "settings.json")
+    Settings { chosen: Choices { lang } }
+}
+
+/// False when it could not be written.
+pub fn Settings.save(s: Settings) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let c = s.chosen
+    let file = SettingsFile {
+        volume: s.volume, even_volume: c.even,
+        quality: quality_name(c.quality),
+        zoom: c.zoom,
+        width: s.width,
+        height: s.height,
+        shuffle: s.shuffle,
+        repeat: match s.repeat { .Off => "off", .All => "all", .One => "one" },
+        page: place_name(s.page),
+        notifications: c.notifications,
+        folded: c.folded,
+        pins: [PinFile { place: place_name(c.place), title: c.title.clone(), sub: c.sub.clone(), cover: c.cover.clone(), round: c.round } for c in c.pins],
+        volume_curve: c.curve, close_to_tray: c.close_to_tray, start_in_tray: c.start_in_tray,
+        color: c.tone.names().0, light: c.light, lang: c.lang.names().0,
+        flow_pinned: c.flow_pinned, shut_quick: c.shut_quick, shut_lists: c.shut_lists, side_width: c.side_wide, queue_open: c.queue_open, update: c.update,
+    }
+    write(settings_dir(), "settings.json", file)
+}
+
+priv fn settings_of(f: SettingsFile, system: model.Lang) -> Settings {
+    Settings {
+        volume: within(f.volume, 0.0, 1.0), shuffle: f.shuffle
+        repeat: match f.repeat { "all" => .All, "one" => .One, _ => .Off }
+        page: place_named(f.page), width: within(f.width, 640.0, 10000.0), height: within(f.height, 480.0, 10000.0)
+        chosen: Choices {
+            even: f.even_volume, quality: quality_named(f.quality), zoom: within(f.zoom, ZOOM_MIN, ZOOM_MAX), notifications: f.notifications, folded: f.folded
+            pins: [model.Card { place: place_named(p.place), title: p.title.clone(), sub: p.sub.clone(), cover: p.cover.clone(), round: p.round } for p in f.pins]
+            curve: std.num.clamp(f.volume_curve, 1, CURVE_MAX), close_to_tray: f.close_to_tray, start_in_tray: f.start_in_tray
+            tone: tone_named(f.color), light: f.light, lang: if f.lang.is_empty() { system } else { model.lang_named(f.lang) }
+            flow_pinned: f.flow_pinned, shut_quick: f.shut_quick, shut_lists: f.shut_lists, side_wide: within(f.side_width, SIDE_MIN, SIDE_MAX), queue_open: f.queue_open, update: f.update
+        }
+    }
+}
+
+fn quality_name(q: model.Quality) -> str { match q { .Mp3_128 => "mp3_128", .Mp3_320 => "mp3_320", .Flac => "flac" } }
+fn quality_named(s: str) -> model.Quality { match s { "mp3_128" => .Mp3_128, "mp3_320" => .Mp3_320, _ => .Flac } }
+
+priv fn within(x: f32, low: f32, high: f32) -> f32 {
+    if x < low { low } else if x > high { high } else { x }
+}
+
+fn place_name(p: model.Place) -> str {
+    match p {
+        .Home => "home",
+        .Loved => "loved",
+        .Albums => "albums",
+        .Artists => "artists",
+        .Playlists => "playlists",
+        .Flow => "flow",
+        .Search(q) => "search:$q",
+        .Album(id) => "album:$id",
+        .Artist(id) => "artist:$id",
+        .Playlist(id) => "playlist:$id",
+        .Podcasts => "podcasts",
+        .Show(id) => "show:$id",
+        .Channel(path) => "channel:$path",
+        .Mix(.Song(id)) => "mix:track:$id",
+        .Mix(.Artist(id)) => "mix:artist:$id",
+        .Mix(.Mood(id)) => "mix:flow:$id",
+        .Mix(.Station(id)) => "mix:live:$id",
+        .Mix(.Smart(id)) => "mix:smart:$id",
+        .Mix(.Library) => "mix:library",
+        .History => "history",
+        .Account => "account",
+        .Profile(id) => "profile:$id",
+        .Taste { artists, out } => "taste:${if artists { "artists" } else { "songs" }}${if out { "-out" } else { "" }}",
+    }
+}
+
+priv fn mix_named(s: str) -> model.Place {
+    if s == "library" { return .Mix(.Library) }
+    let colon = std.text.find(s, ":") ?? return .Home
+    let id = s[colon + 1..].clone()
+    match s[..colon] { "track" => .Mix(.Song(id)), "artist" => .Mix(.Artist(id)), "flow" => .Mix(.Mood(id)), "live" => .Mix(.Station(id)), "smart" => .Mix(.Smart(id)), _ => .Home }
+}
+
+fn place_named(s: str) -> model.Place {
+    let colon: u64 = 0
+    while colon < s.len() && s[colon..].starts_with(":") == false { colon += 1 }
+    if colon < s.len() {
+        let rest = s[colon + 1..].clone()
+        return match s[..colon] { "search" => .Search(rest), "album" => .Album(rest), "artist" => .Artist(rest), "playlist" => .Playlist(rest), "show" => .Show(rest), "channel" => .Channel(rest), "mix" => mix_named(rest), "profile" => .Profile(rest), "taste" => .Taste { artists: rest.starts_with("artists"), out: rest.ends_with("-out") }, _ => .Home }
+    }
+    match s { "loved" => .Loved, "albums" => .Albums, "artists" => .Artists, "playlists" => .Playlists, "flow" => .Flow, "podcasts" => .Podcasts, "history" => .History, "account" => .Account, _ => .Home }
+}
+

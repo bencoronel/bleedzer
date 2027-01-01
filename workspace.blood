@@ -1,4 +1,4 @@
 Workspace {
-    members: ["model", "net", "deezer", "sound", "desk", "app"]
-    toolchain: "0.0.25"
+    members: ["model", "net", "deezer", "sound", "desk", "store", "player", "app"]
+    toolchain: "0.0.30"
 }

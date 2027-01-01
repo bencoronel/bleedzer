@@ -1,4 +1,4 @@
-/// The things Deezer has, and the messages between the window and the threads beside it.
+/// The things Deezer has, and how the player stands.
 namespace model
 
 @derive(Eq, Show)
@@ -27,6 +27,10 @@ pub struct Track {
     pub since: i64 = 0
     /// What made Deezer count it in the person's recommendations.
     pub why: str = ""
+    /// Its place in its disc of the album, from 1; 0 when it is not said.
+    pub number: u64 = 0
+    /// Which disc of the album that is, from 1; 0 when it is not said.
+    pub disc: u64 = 0
 }
 
 @derive(Eq, Show)
@@ -35,16 +39,27 @@ pub struct Album { pub id: str, pub title: str, pub artists: Vec<Artist> = [], p
 @derive(Eq, Show)
 pub struct Playlist { pub id: str, pub title: str, pub owner: str = "", pub cover: str = "", pub tracks: u64 = 0, pub mine: bool = false }
 
+/// Songs that Deezer puts together: like a song or an artist, a mood of Flow, a live station, one of its lists for the person,
+/// or the person's library in no order.
+@derive(Eq, Hash, Show)
+pub enum Mix { Song(str), Artist(str), Mood(str), Station(str), Smart(str), Library }
+
+/// Who sees a playlist: anyone, its owner, or anyone, who can also add to it.
+@derive(Copy, Eq, Show)
+pub enum Privacy { Public, Private, Shared }
+
+/// The path of the page that Deezer calls Explore.
+pub const EXPLORE: str = "channels/explore"
+
 /// A place in the app that Deezer fills.
 @derive(Eq, Hash, Show)
 pub enum Place {
     Home, Loved, Albums, Artists, Playlists, Search(str), Album(str), Artist(str), Playlist(str), Flow
     /// The podcasts the person follows, and one podcast.
     Podcasts, Show(str)
-    /// A page of Deezer's own, by its path: "channels/explore".
+    /// A page of Deezer's own, by its path, like `EXPLORE`.
     Channel(str)
-    /// Songs like something: "track:ID", "artist:ID", or a mood of Flow, "flow:ID".
-    Mix(str)
+    Mix(Mix)
     /// What the person heard last.
     History
     /// Someone, by their number, and who they follow and are followed by; "" is the person.
@@ -54,6 +69,9 @@ pub enum Place {
     /// The settings of the account.
     Account
 }
+
+/// Whether one follows it, and does not keep it in the library.
+pub fn Place.followed(p: Place) -> bool { p is .Artist(_) || p is .Show(_) || p is .Profile(_) }
 
 /// One of a few: its code for Deezer, and its name.
 @derive(Eq, Show)
@@ -106,9 +124,9 @@ pub struct Card { pub place: Place, pub title: str, pub sub: str = "", pub note:
 pub struct Shelf { pub title: str, pub albums: Vec<Album> = [], pub playlists: Vec<Playlist> = [], pub artists: Vec<Artist> = [], pub cards: Vec<Card> = [], pub tracks: Vec<Track> = [], pub sub: str = "", pub more: Option<Place> = .None, pub wrap: bool = false }
 
 /// All that a place shows. `total` is how many tracks there are, of which `tracks` may be the first ones.
-/// `mine`: a playlist the person made and can change; `kind` as in `Ask.NewPlaylist`; `by`: whose album it is.
+/// `mine`: a playlist the person made and can change; `privacy`: of a playlist; `by`: whose album it is.
 @derive(Eq, Show)
-pub struct Page { pub place: Place, pub title: str = "", pub subtitle: str = "", pub cover: str = "", pub tracks: Vec<Track> = [], pub total: u64 = 0, pub shelves: Vec<Shelf> = [], pub note: str = "", pub about: str = "", pub saved: bool = false, pub explicit: bool = false, pub mine: bool = false, pub kind: u64 = 0, pub own: Option<Own> = .None, pub by: Vec<Artist> = [] }
+pub struct Page { pub place: Place, pub title: str = "", pub subtitle: str = "", pub cover: str = "", pub tracks: Vec<Track> = [], pub total: u64 = 0, pub shelves: Vec<Shelf> = [], pub note: str = "", pub about: str = "", pub saved: bool = false, pub explicit: bool = false, pub mine: bool = false, pub privacy: Privacy = .Public, pub own: Option<Own> = .None, pub by: Vec<Artist> = [] }
 
 @derive(Eq, Show)
 pub struct Verse { pub ms: u64, pub words: str }
@@ -125,147 +143,33 @@ pub enum Repeat { Off, All, One }
 @derive(Eq, Show)
 pub struct Account { pub id: str, pub name: str, pub picture: str = "", pub plan: str = "", pub best: Quality = .Mp3_128 }
 
-/// To the thread that has the Deezer session.
-pub enum Ask {
-    /// The `arl` that came back from the browser. Never show or log it.
-    SignIn(str)
-    /// Once more with the same one, after an `Offline`.
-    SignInAgain
-    SignOut
-    /// Open the browser on the sign-in page and wait for it to come back.
-    BeginSignIn
-    CancelSignIn
-    /// Load a place for the screen. One that has another behind it is not asked for: the person has left it.
-    Look(Place)
-    /// Every record of the artist with this id: their page comes with the first ones only. Answered with `Records`; a failure is not told.
-    Records(str)
-    /// Load a place, from track `from` on.
-    Open { place: Place, from: u64 }
-    Words(str)
-    Love { track: str, on: bool }
-    /// Follow, or stop following, an album, artist, playlist, podcast or person.
-    Save { place: Place, on: bool }
-    AddTo { playlist: str, tracks: Vec<str> }
-    RemoveFrom { playlist: str, tracks: Vec<str> }
-    /// Puts songs of a playlist, one after the other, each right after another one, or first when that is empty. Answered with one `Moved`, also when it fails.
-    MoveSongs { playlist: str, moves: Vec<(str, str)> }
-    /// `kind`: 0 anyone sees it, 1 only its owner, 2 others can add to it.
-    /// It starts with `tracks`.
-    NewPlaylist { title: str, about: str, kind: u64, tracks: Vec<str> = [] }
-    EditPlaylist { id: str, title: str, about: str, kind: u64 }
-    DeletePlaylist(str)
-    /// More songs for the queue that came from `place`, from track `from` on. Answered with `Refilled`, also when it fails.
-    Refill { place: Place, from: u64 }
-    /// Do not suggest this song again.
-    Dislike(str)
-    /// What people search for that starts like this. Answered with `Suggested`.
-    Suggest(str)
-    /// A link to something of Deezer's. Answered with `Go`.
-    Link(str)
-    /// The notices of the bell. Answered with `Notices`; a failure is not told.
-    Notices
-    NoticeRead(str)
-    /// Leave a song or an artist out of the recommendations, or let it back in.
-    Ban { id: str, artist: bool, on: bool }
-    /// Change the account's settings. The page comes again when it is about who the person is, and when it fails.
-    Set(OwnChange)
-    /// Answer in this language from now on.
-    Speak(Lang)
-    /// Open a page of www.deezer.com in the browser.
-    Visit(str)
-    Quit
-}
-
-/// From that thread.
-pub enum News {
-    SignedIn(Account)
-    /// There is no session, or it ran out; `why` is "" when the person asked for it.
-    SignedOut { why: str }
-    /// Deezer could not be reached to sign in; the `arl` may be good.
-    Offline(str)
-    /// The keyring has no session to open.
-    Nobody
-    /// A song's move within its playlist was settled.
-    Moved
-    Here(Page)
-    /// More tracks for a page that is here already.
-    More { place: Place, from: u64, tracks: Vec<Track> }
-    Records { artist: str, albums: Vec<Album> }
-    Words { track: str, words: Lyrics }
-    /// For the queue; no tracks when there are none left or it failed.
-    Refilled { place: Place, from: u64, tracks: Vec<Track>, total: u64 }
-    Suggested { of: str, words: Vec<str> }
-    Go(Place)
-    Notices(Vec<Notice>)
-    /// A change that Deezer refused: how the song, or the place in the library, stays.
-    Loved { track: str, on: bool }
-    /// Deezer has this heart now.
-    LoveSent { track: str, on: bool }
-    Saved { place: Place, on: bool }
-    /// The playlist with this id is gone.
-    Deleted(str)
-    /// The app was started again: bring the window back.
-    Raise
-    Done(str)
-    Failed { place: Option<Place>, why: str }
-}
-
-/// To the thread that plays.
-pub enum ToPlayer {
-    /// The session to fetch sound with. Never show or log it.
-    SignedIn(str)
-    /// The person left: the queue goes too.
-    SignedOut
-    /// The session ran out: it stops, and the queue stays.
-    Expired
-    /// Play this list from row `at`. `from` is where it came from, and `total` how many tracks there are there.
-    Play { tracks: Vec<Track>, at: u64, from: Option<Place>, total: u64 }
-    /// The queue of the last run, paused at `ms` of its row `at`. `got` is how many tracks of `from` had come.
-    Restore { tracks: Vec<Track>, at: u64, from: Option<Place>, total: u64, got: u64, ms: u64 }
-    Refilled { place: Place, from: u64, tracks: Vec<Track>, total: u64 }
-    Next, Previous, Toggle, Resume, Pause
-    Seek { ms: u64 }
-    /// 0 to 1.
-    Volume(f32)
-    Shuffle(bool)
-    Repeat(Repeat)
-    PlayNext(Track)
-    Enqueue(Track)
-    /// A whole list, after the song that plays or at the end.
-    AddAll { tracks: Vec<Track>, next: bool }
-    /// How the volume bends: 1 is a straight line, 4 is Deezer's own.
-    Curve(u64)
-    Notifications(bool)
-    Drop { row: u64 }
-    Move { row: u64, to: u64 }
-    /// Leaves only the song that plays.
-    Clear
-    /// The queue as it was before a removal; the song that plays goes on.
-    PutBack { tracks: Vec<Track>, at: u64 }
-    /// Every song at about the same loudness, as Deezer measures it.
-    Even(bool)
-    Jump { row: u64 }
-    Quality(Quality)
-    Raise
-    Quit
-}
-
-/// From that thread: how it stands now. Sent whenever something other than the place changes, and about once a second.
+/// How the player stands. Sent whenever something other than the place changes, and about once a second.
 /// `format` is what a whole song came as: "FLAC", "MP3_320"... or "".
+/// `ended`: the queue has played to its end, and stays on its last song.
 @derive(Eq, Show)
-pub struct Playing { pub track: Option<Track> = .None, pub on: bool = false, pub loading: bool = false, pub at_ms: u64 = 0, pub total_ms: u64 = 0, pub volume: f32 = 1.0, pub shuffle: bool = false, pub repeat: Repeat = .Off, pub preview: bool = false, pub from: Option<Place> = .None, pub format: str = "" }
+pub struct Playing { pub track: Option<Track> = .None, pub on: bool = false, pub loading: bool = false, pub at_ms: u64 = 0, pub total_ms: u64 = 0, pub volume: f32 = 1.0, pub shuffle: bool = false, pub repeat: Repeat = .Off, pub preview: bool = false, pub from: Option<Place> = .None, pub format: str = "", pub ended: bool = false }
 
-pub enum Told {
-    Now(Playing)
-    /// The queue in playing order, and the row that plays.
-    Queue { tracks: Vec<Track>, at: u64 }
-    /// The queue from `place` is about to run out: ask for what comes after track `from`.
-    Short { place: Place, from: u64 }
-    Trouble(str)
-    /// The song `title` could not be played, and why; `with` goes in the hole of `why`.
-    Broke { title: str, why: str, with: str }
-    /// The desktop asked to bring the window to the front.
-    Raise
+@derive(Copy, Eq, Show)
+pub enum Kind { Song, Upload, Episode, Station }
+
+/// A station has an id that starts with "r", which is how it is told from an episode.
+pub fn Track.kind(t: Track) -> Kind {
+    if t.stream.is_empty() { if t.id.starts_with("-") { .Upload } else { .Song } } else if t.id.starts_with("r") { .Station } else { .Episode }
+}
+
+/// It can have a heart, words and a place in a playlist: episodes and stations cannot.
+pub fn Track.is_song(t: Track) -> bool { t.stream.is_empty() }
+
+/// "5" as "05".
+pub fn two(n: str) -> str { if n.len() == 1 { "0$n" } else { n.clone() } }
+
+/// 03/05/1990 as 1990-05-03, or "" when there is no such day or it is not written so.
+pub fn iso_day(shown: str) -> str {
+    let p = shown.trim().split("/")
+    if p.len() != 3 { return "" }
+    let iso = "${p[2]}-${two(p[1])}-${two(p[0])}"
+    if (try std.time.parse_date(iso)) is .Ok(d) { if d.year >= 1900 { return iso } }
+    ""
 }
 
 /// The artists' names in one line.
@@ -274,4 +178,14 @@ pub fn Track.by(t: Track) -> str { std.text.join([a.name.clone() for a in t.arti
 test "the artists of a track are one line" {
     let t = Track { id: "1", title: "x", artists: [Artist { id: "a", name: "Ana" }, Artist { id: "b", name: "Bo" }] }
     assert t.by() == "Ana, Bo"
+}
+
+test "what a track is comes from its id and its stream" {
+    let all: [(str, str, Kind); 4] = [("1", "", .Song), ("-1", "", .Upload), ("e1", "https://x", .Episode), ("r1", "https://x", .Station)]
+    for (id, stream, kind) in all { assert Track { id: id.clone(), title: "", stream: stream.clone() }.kind() == kind }
+}
+
+test "a day is read as it is written in Spain" {
+    assert iso_day(" 3/5/1990 ") == "1990-05-03" && iso_day("31/12/2026") == "2026-12-31"
+    for bad in ["", "31/02/1990", "1990-05-03", "3/5/90", "a/b/c", "3/5/0190"] { assert iso_day(bad) == "" }
 }

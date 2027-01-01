@@ -1,0 +1,54 @@
+/// What went wrong, in `bleedzer.log` beside the saved pages, for the person to read or send.
+namespace store
+
+/// A full log becomes `bleedzer.old.log`, in place of the one before: the two never hold more than twice this.
+pub const LOG_BYTES: u64 = 262_144
+/// Of one line. What it says may come from outside.
+priv const LINE_BYTES: u64 = 2000
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Adds a line; false when it could not. `now` is the time of the person, in seconds. Only one thread may do it. Never a secret.
+pub fn log(now: i64, line: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(d) = pages_dir() else { return true }
+    let day = std.time.civil_from_days(std.num.clamp(now / 86400, 0, 2_000_000))
+    let s = now % 86400
+    let flat = line.replace("\n", " | ")
+    let said = std.text.from_utf8_lossy(std.bytes.of_str(flat)[0..std.num.min(flat.len(), LINE_BYTES)])
+    let text = "${day.year}-${two(day.month.to_i64())}-${two(day.day.to_i64())} ${two(s / 3600)}:${two(s / 60 % 60)}:${two(s % 60)}  $said\n"
+    let path = std.path.join(d, "bleedzer.log")
+    try {
+        std.sys.Fs.make_dir_all(d)?
+        if size_of(path) + text.len() > LOG_BYTES { std.sys.Fs.rename(path, std.path.join(d, "bleedzer.old.log"))? }
+        let f = std.sys.Fs.open(path, .Append)?
+        let wrote = try std.sys.Fs.write_all(f, std.bytes.of_str(text))
+        std.sys.Fs.close(move f)?
+        wrote?
+        true
+    } catch { std.sys.IoError => false }
+}
+
+/// Whether to say that `what` could not be saved: once, until it works again. `failing` is what has been said.
+pub fn fails_anew(mut failing: Set<str>, what: str, saved: bool) -> bool {
+    if saved { failing.remove(what); return false }
+    if failing.contains(what) { return false }
+    failing.insert(what.clone())
+    true
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError => 0 } }
+
+/// Where the program writes its last words when it breaks; "" without a folder for it.
+pub fn crash_file() -> str needs { std.sys.Env, std.sys.Fs } {
+    let .Some(d) = pages_dir() else { return "" }
+    if (try std.sys.Fs.make_dir_all(d)) is .Ok(_) { std.path.join(d, "crash.log") } else { "" }
+}
+
+/// What the last run said when it broke, or "": it is there only once.
+pub fn last_words() -> str needs { std.sys.Env, std.sys.Fs } {
+    let path = crash_file()
+    if path.is_empty() || size_of(path) == 0 { return "" }
+    let words = try { std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(path, LOG_BYTES)?.view_of()).trim().clone() } catch { std.sys.IoError => "more than fits" }
+    // One that cannot be taken away would be told at every start.
+    if forget(pages_dir(), "crash.log") { words } else { "" }
+}

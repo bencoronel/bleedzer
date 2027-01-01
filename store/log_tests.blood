@@ -1,0 +1,22 @@
+namespace store
+
+test "the log says when and what, one line each, and never grows past its limit" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/c")
+        assert log(1_798_822_923, "library: no\nnetwork")
+        assert std.sys.Fs.read_text("/c/bleedzer/bleedzer.log")? == "2027-01-01 17:02:03  library: no | network\n"
+        let long = std.text.join(["ñ" for _ in 0..3000], "")
+        for _ in 0..400 { assert log(0, long) }
+        let (new, old) = (std.sys.Fs.stat("/c/bleedzer/bleedzer.log")?.len, std.sys.Fs.stat("/c/bleedzer/bleedzer.old.log")?.len)
+        assert new > 0 && new <= LOG_BYTES && old <= LOG_BYTES && old > LOG_BYTES / 2
+    }
+}
+
+test "what a run said when it broke is told once" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/c")
+        assert last_words() == ""
+        std.sys.Fs.write_atomic(crash_file(), "blood trap: bounds_check\n  #0\n")?
+        assert last_words().starts_with("blood trap") && last_words() == ""
+    }
+}

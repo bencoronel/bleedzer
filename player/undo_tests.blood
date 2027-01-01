@@ -1,0 +1,47 @@
+namespace player
+
+priv fn bar_song(id: str) -> model.Track { model.Track { id: id.clone(), title: "song $id", ms: 200000 } }
+
+priv fn bar_ids(p: Player) -> Vec<str> { [t.id.clone() for t in p.q.tracks()] }
+
+test "putting the queue back leaves the song that plays as it is" {
+    let p = Player.new(1, true)
+    let out: Vec<PlayerEffect> = []
+    let all: Vec<model.Track> = [bar_song("0"), bar_song("1"), bar_song("2")]
+    p.command(.Play { tracks: all.clone(), at: 0, from: .Some(.Loved), total: 3 }, mut out)
+    let gen = p.gen()
+    // A row taken out, the playing one too, and all but it.
+    for (change, at) in [(ToPlayer.Drop { row: 2 }, 0u64), (.Drop { row: 0 }, 0), (.Clear, 1)] {
+        p.command(change.clone(), mut out)
+        let now = p.q.current()
+        let loads = p.gen()
+        p.command(.PutBack { tracks: all.clone(), at }, mut out)
+        assert bar_ids(p) == ["0", "1", "2"] && p.gen() == loads
+        assert p.q.current().map { move t => t.id.clone() } == now.map { move t => t.id.clone() }
+    }
+    assert p.gen() == gen + 1 && p.from == .Some(.Loved)
+    // Of another list by now.
+    p.command(.Play { tracks: [bar_song("9")], at: 0, from: .None, total: 1 }, mut out)
+    p.command(.PutBack { tracks: all.clone(), at: 0 }, mut out)
+    assert bar_ids(p) == ["9"]
+}
+
+test "putting back a song taken out of a shuffled queue keeps the order from before the shuffle" {
+    let all: Vec<model.Track> = [bar_song("$i") for i in 0..12]
+    for (change, early) in [(ToPlayer.Drop { row: 5 }, false), (.Clear, false), (.Drop { row: 5 }, true)] {
+        let p = Player.new(7, true)
+        let out: Vec<PlayerEffect> = []
+        p.command(.Shuffle(true), mut out)
+        p.command(.Play { tracks: all.clone(), at: 3, from: .Some(.Loved), total: 12 }, mut out)
+        let mixed = p.q.tracks()
+        p.command(change.clone(), mut out)
+        // The shuffle ends before the song is back, or after.
+        if early { p.command(.Shuffle(false), mut out) }
+        p.command(.PutBack { tracks: mixed.clone(), at: 0 }, mut out)
+        if !early {
+            assert bar_ids(p) == [t.id.clone() for t in mixed]
+            p.command(.Shuffle(false), mut out)
+        }
+        assert bar_ids(p) == [t.id.clone() for t in all] && p.q.row() == 3
+    }
+}

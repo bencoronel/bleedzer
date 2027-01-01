@@ -1,0 +1,22 @@
+/// Where the episodes left halfway were, in `episodes.json` beside the settings.
+namespace store
+
+priv const MARKS_BYTES: u64 = 65536
+
+@derive(std.Json)
+priv struct MarksFile { episodes: Vec<MarkFile> = [] }
+
+@derive(std.Json)
+priv struct MarkFile { id: str = "", ms: u64 = 0 }
+
+/// With none there is no file. False when it could not be written.
+pub fn save_marks(marks: Vec<(str, u64)>) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if marks.is_empty() { return forget(settings_dir(), "episodes.json") }
+    write(settings_dir(), "episodes.json", MarksFile { episodes: [MarkFile { id: m.0.clone(), ms: m.1 } for m in marks] })
+}
+
+/// A missing or broken file means none.
+pub fn load_marks() -> Vec<(str, u64)> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(f) = read<MarksFile>(settings_dir(), "episodes.json", MARKS_BYTES) else { return [] }
+    [(m.id.clone(), m.ms) for m in f.episodes]
+}

@@ -1,0 +1,73 @@
+/// The queue that is kept between runs, in `queue.json` beside the settings.
+namespace store
+
+/// How many songs of the queue are kept, around the one that plays.
+priv const SAVED_TRACKS: u64 = 2000
+priv const SAVED_BYTES: u64 = 4_194_304
+
+pub struct SavedQueue {
+    pub tracks: Vec<model.Track> = []
+    pub at: u64 = 0
+    pub from: Option<model.Place> = .None
+    pub total: u64 = 0
+    /// How many tracks of `from` had come.
+    pub got: u64 = 0
+    /// Where the song of row `at` was.
+    pub ms: u64 = 0
+}
+
+// The file's own shape, so that model needs no JSON derives.
+@derive(std.Json)
+priv struct QueueFile { at: u64 = 0, ms: u64 = 0, from: str = "", total: u64 = 0, got: u64 = 0, tracks: Vec<SongFile> = [] }
+
+@derive(std.Json)
+priv struct SongFile { id: str = "", title: str = "", artists: Vec<ArtistFile> = [], album_id: str = "", album: str = "", cover: str = "", ms: u64 = 0, explicit: bool = false, loved: bool = false, playable: bool = true, stream: str = "", added: str = "" }
+
+@derive(std.Json)
+priv struct ArtistFile { id: str = "", name: str = "", picture: str = "", fans: u64 = 0 }
+
+priv fn artist_file(a: model.Artist) -> ArtistFile { ArtistFile { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone(), fans: a.fans } }
+priv fn artist_of(a: ArtistFile) -> model.Artist { model.Artist { id: a.id.clone(), name: a.name.clone(), picture: a.picture.clone(), fans: a.fans } }
+
+priv fn song_file(t: model.Track) -> SongFile {
+    SongFile {
+        id: t.id.clone(), title: t.title.clone(), artists: [artist_file(a) for a in t.artists]
+        album_id: t.album_id.clone(), album: t.album.clone(), cover: t.cover.clone(), ms: t.ms, explicit: t.explicit
+        loved: t.loved, playable: t.playable, stream: t.stream.clone(), added: t.added.clone()
+    }
+}
+
+priv fn song_of(t: SongFile) -> model.Track {
+    model.Track {
+        id: t.id.clone(), title: t.title.clone(), artists: [artist_of(a) for a in t.artists]
+        album_id: t.album_id.clone(), album: t.album.clone(), cover: t.cover.clone(), ms: t.ms, explicit: t.explicit
+        loved: t.loved, playable: t.playable, stream: t.stream.clone(), added: t.added.clone()
+    }
+}
+
+/// An empty queue leaves no file. False when it could not be written.
+pub fn save_queue(q: SavedQueue) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if q.tracks.is_empty() { return forget_queue() }
+    let n: u64 = q.tracks.len()
+    let first: u64 = 0
+    if n > SAVED_TRACKS && q.at > SAVED_TRACKS / 2 { first = std.num.min(q.at - SAVED_TRACKS / 2, n - SAVED_TRACKS) }
+    let songs: Vec<SongFile> = []
+    for i in first..std.num.min(n, first + SAVED_TRACKS) {
+        songs.push(song_file(q.tracks[i]))
+    }
+    // Without its end, the list cannot go on where it was: it ends with what is kept.
+    let total: u64 = if first + songs.len() < n { q.got } else { q.total }
+    let from: str = if q.from is .Some(p) { place_name(p) } else { "" }
+    write(settings_dir(), "queue.json", QueueFile { at: q.at - first, ms: q.ms, from, total, got: q.got, tracks: songs })
+}
+
+/// A missing or broken file means no queue.
+pub fn load_queue() -> Option<SavedQueue> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(f) = read<QueueFile>(settings_dir(), "queue.json", SAVED_BYTES) else { return .None }
+    if f.at >= f.tracks.len() { return .None }
+    let tracks = [song_of(t) for t in f.tracks]
+    .Some(SavedQueue { tracks, at: f.at, from: if f.from == "" { .None } else { .Some(place_named(f.from)) }, total: f.total, got: f.got, ms: f.ms })
+}
+
+/// False when it is still there.
+pub fn forget_queue() -> bool needs { std.sys.Env, std.sys.Fs } { forget(settings_dir(), "queue.json") }

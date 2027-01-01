@@ -21,8 +21,9 @@ priv fn Session.hearts(mut s: Session) needs { net.Http } {
     }
 }
 
-priv fn Session.mark(mut s: Session, mut tracks: Vec<model.Track>) {
-    for t in mut tracks { t.loved = s.loved.contains(t.id) }
+priv fn Session.mark(s: Session, mut page: model.Page) {
+    for t in mut page.tracks { t.loved = s.loved.contains(t.id) }
+    for sh in mut page.shelves { for t in mut sh.tracks { t.loved = s.loved.contains(t.id) } }
 }
 
 /// 16615 seconds as 04:36:55.
@@ -56,7 +57,7 @@ priv fn Session.tracklist(mut s: Session, id: str, from: u64, mut page: model.Pa
         page.saved = flag(d, "IS_FAVORITE")
         page.mine = p.mine && id != s.loved_list
         page.about = text(d, "DESCRIPTION")
-        page.kind = num(d, "STATUS")
+        page.privacy = match num(d, "STATUS") { 1 => .Private, 2 => .Shared, _ => .Public }
         let changed = day_of(d, "DATE_MOD")
         page.note = std.text.join([x.clone() for x in [clock_of(num(d, "DURATION")), if changed == "" { "" } else { s.lang.fill("Updated: {}", [changed]) }] if x != ""], " • ")
     }
@@ -292,19 +293,19 @@ priv fn Session.read_page(mut s: Session, place: model.Place, from: u64) -> mode
         }
         .Channel(path) => {
             let r = s.sections(path)?
-            page.title = if path == "channels/explore" { s.lang.tr("Explore") } else { text(r, "title") }
+            page.title = if path == model.EXPLORE { s.lang.tr("Explore") } else { text(r, "title") }
             page.shelves = shelves_of(r, s.lang)
             // Without an account Deezer leaves the door to the radios out.
             let radios: model.Place = .Channel("channels/radios")
-            if path == "channels/explore" && page.shelves.len() > 0 {
+            if path == model.EXPLORE && page.shelves.len() > 0 {
                 let there = false
                 for sh in page.shelves { for c in sh.cards { if c.place == radios { there = true } } }
                 if !there { page.shelves[0].cards.push(model.Card { place: radios, title: s.lang.tr("Radios"), color: .Some(0x262322) }) }
             }
         }
-        .Mix(of) if after(of, "live:") is .Some(_) => page.tracks = [s.radio(after(of, "live:") ?? "")?]
-        .Mix(of) if after(of, "smart:") is .Some(_) => {
-            let r = s.call("deezer.pageSmartTracklist", "{\"smarttracklist_id\":${quoted(after(of, "smart:") ?? "")}}")?
+        .Mix(.Station(id)) => page.tracks = [s.radio(id)?]
+        .Mix(.Smart(id)) => {
+            let r = s.call("deezer.pageSmartTracklist", "{\"smarttracklist_id\":${quoted(id)}}")?
             if r.get_view("DATA") is .Some(d) {
                 page.title = text(d, "TITLE")
                 page.subtitle = text(d, "SUBTITLE")
@@ -314,13 +315,18 @@ priv fn Session.read_page(mut s: Session, place: model.Place, from: u64) -> mode
             page.total = page.tracks.len()
         }
         .Mix(of) => {
-            let id = of.clone()
-            let method = "song.getSearchTrackMix"
-            let body = ""
-            if after(of, "track:") is .Some(x) { id = x; body = "{\"sng_id\":${quoted(id)},\"start_with_input_track\":true}" }
-            if after(of, "artist:") is .Some(x) { id = x; method = "smart.getSmartRadio"; body = "{\"art_id\":${quoted(id)}}" }
-            if after(of, "flow:") is .Some(x) { id = x; s.mine()?; s.ready()?; method = "radio.getUserRadio"; body = "{\"user_id\":${quoted(s.user)},\"config_id\":${quoted(id)}}" }
-            if of == "library" { s.mine()?; method = "tracklist.getShuffledCollection"; body = "{\"nb\":100,\"start\":0}" }
+            let (method, body): (str, str) = match of {
+                .Song(id) => ("song.getSearchTrackMix", "{\"sng_id\":${quoted(id)},\"start_with_input_track\":true}")
+                .Artist(id) => ("smart.getSmartRadio", "{\"art_id\":${quoted(id)}}")
+                .Mood(id) => {
+                    s.mine()?
+                    ("radio.getUserRadio", "{\"user_id\":${quoted(s.user)},\"config_id\":${quoted(id)}}")
+                }
+                _ => {
+                    s.mine()?
+                    ("tracklist.getShuffledCollection", "{\"nb\":100,\"start\":0}")
+                }
+            }
             page.title = "Mix"
             page.tracks = all(s.call(method, body)?, "data", { d => track(d) })
             page.total = page.tracks.len()
@@ -451,7 +457,7 @@ priv fn Session.read_page(mut s: Session, place: model.Place, from: u64) -> mode
             page.total = page.tracks.len()
         }
     }
-    s.mark(mut page.tracks)
+    s.mark(mut page)
     page
 }
 
@@ -497,9 +503,9 @@ pub fn Session.words(mut s: Session, track: str) -> model.Lyrics needs { net.Htt
     try {
         verses(s.call("song.getLyrics", "{\"sng_id\":${quoted(track)}}")?)
     } catch {
-        Failed { why, with, signed_out, code } => {
+        Failed { why, with, signed_out, code, network } => {
             // How it says that there are none.
-            if code != "DATA_ERROR" { fail Failed { why, with, signed_out, code } }
+            if code != "DATA_ERROR" { fail Failed { why, with, signed_out, code, network } }
             .Missing
         }
     }
@@ -594,17 +600,19 @@ pub fn Session.move_songs(mut s: Session, playlist: str, moves: Vec<(str, str)>)
     let _ = s.change("playlist.updateOrder", "{\"playlist_id\":${quoted(playlist)},\"position\":\"0\",\"order\":[${std.text.join([quoted(id) for id in order], ",")}]}")?
 }
 
-pub fn Session.edit_playlist(mut s: Session, id: str, title: str, about: str, kind: u64) needs { net.Http } fails { Failed } {
-    let _ = s.change("playlist.update", "{\"playlist_id\":${quoted(id)},\"title\":${quoted(title)},\"description\":${quoted(about)},\"status\":$kind,\"songs\":[]}")?
+priv fn status_of(p: model.Privacy) -> u64 { match p { .Public => 0, .Private => 1, .Shared => 2 } }
+
+pub fn Session.edit_playlist(mut s: Session, id: str, title: str, about: str, privacy: model.Privacy) needs { net.Http } fails { Failed } {
+    let _ = s.change("playlist.update", "{\"playlist_id\":${quoted(id)},\"title\":${quoted(title)},\"description\":${quoted(about)},\"status\":${status_of(privacy)},\"songs\":[]}")?
 }
 
 pub fn Session.delete_playlist(mut s: Session, id: str) needs { net.Http } fails { Failed } {
     let _ = s.change("playlist.delete", "{\"playlist_id\":${quoted(id)}}")?
 }
 
-pub fn Session.new_playlist(mut s: Session, title: str, about: str, kind: u64, tracks: Vec<str>) needs { net.Http } fails { Failed } {
+pub fn Session.new_playlist(mut s: Session, title: str, about: str, privacy: model.Privacy, tracks: Vec<str>) needs { net.Http } fails { Failed } {
     // The same song twice is refused.
     let seen: std.Set<str> = []
     let once = [t.clone() for t in tracks if seen.insert(t.clone())]
-    let _ = s.change("playlist.create", "{\"title\":${quoted(title)},\"description\":${quoted(about)},\"status\":$kind,\"songs\":[${songs(once)}]}")?
+    let _ = s.change("playlist.create", "{\"title\":${quoted(title)},\"description\":${quoted(about)},\"status\":${status_of(privacy)},\"songs\":[${songs(once)}]}")?
 }

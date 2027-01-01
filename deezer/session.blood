@@ -16,9 +16,6 @@ pub struct Failed {
     pub network: bool = false
 }
 
-/// What to tell the person.
-pub fn Failed.said(f: Failed, lang: model.Lang) -> str { lang.fill(f.why, [f.with.clone()]) }
-
 /// Holds secrets: it has no Show on purpose.
 pub struct Session {
     priv arl: str

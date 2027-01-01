@@ -1,0 +1,62 @@
+namespace store
+
+priv fn with_config(dir: str) needs { std.sys.Env.TestControl } { std.sys.Env.Test.set("XDG_CONFIG_HOME", dir) }
+
+test "settings come back as they were saved" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        with_config("/cfg")
+        assert Settings.load().volume == 1.0
+        assert Settings { volume: 0.5, shuffle: true, repeat: .One, page: .Search("a:b"), chosen: Choices { quality: .Mp3_320, zoom: 1.5, notifications: true, folded: true, curve: 2, close_to_tray: true, tone: .Orchid, light: true, lang: .Es, flow_pinned: false, shut_lists: true, pins: [model.Card { place: .Channel("channels/x:y"), title: "X" }] } }.save()
+        let s = Settings.load()
+        assert s.volume == 0.5 && s.chosen.zoom == 1.5 && s.shuffle && s.chosen.notifications
+        assert s.chosen.quality == .Mp3_320 && s.repeat == .One && s.page == .Search("a:b")
+        assert s.chosen.folded && s.chosen.curve == 2 && s.chosen.close_to_tray && !s.chosen.start_in_tray && s.chosen.pins[0].place == .Channel("channels/x:y")
+        assert s.chosen.tone == .Orchid && s.chosen.light && s.chosen.lang == .Es && !s.chosen.flow_pinned && s.chosen.shut_lists && !s.chosen.shut_quick
+        for p in [model.Place.Profile(""), .Taste { artists: true, out: true }, .Taste { artists: false, out: false }] { assert place_named(place_name(p)) == p }
+        assert settings_dir() == .Some("/cfg/bleedzer")
+    }
+}
+
+test "the language is the system's until one is saved" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        with_config("/cfg")
+        assert Settings.load().chosen.lang == .En
+        std.sys.Env.Test.set("LANG", "es_ES.UTF-8")
+        assert Settings.load().chosen.lang == .Es
+        assert Settings { chosen: Choices { lang: .En } }.save()
+        assert Settings.load().chosen.lang == .En
+    }
+}
+
+test "a broken file means the defaults, and wild numbers are pulled in" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        with_config("/cfg")
+        std.sys.Fs.make_dir_all("/cfg/bleedzer")?
+        std.sys.Fs.write_atomic("/cfg/bleedzer/settings.json", "{\"volume\": 0.2,")?
+        assert Settings.load().volume == 1.0
+        assert std.sys.Fs.read_text("/cfg/bleedzer/settings.json.broken")? == "{\"volume\": 0.2," && !std.sys.Fs.exists("/cfg/bleedzer/settings.json")?
+        std.sys.Fs.write_atomic("/cfg/bleedzer/settings.json", "{\"volume\": 7, \"zoom\": 0, \"page\": \"album:12\", \"curve\": 4}")?
+        let s = Settings.load()
+        assert s.volume == 1.0 && s.chosen.zoom == ZOOM_MIN && s.chosen.curve == 1 && s.page == .Album("12") && !s.chosen.notifications
+    }
+}
+
+
+test "a file that says nothing means the same as no file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        with_config("/cfg")
+        std.sys.Fs.make_dir_all("/cfg/bleedzer")?
+        std.sys.Fs.write_atomic("/cfg/bleedzer/settings.json", "{}")?
+        let (s, d) = (Settings.load(), Settings {})
+        // Read, and not set aside as broken, which would give the defaults too.
+        assert std.sys.Fs.exists("/cfg/bleedzer/settings.json")?
+        assert s.chosen == d.chosen
+        assert s.volume == d.volume && s.shuffle == d.shuffle && s.repeat == d.repeat && s.page == d.page && s.width == d.width && s.height == d.height
+    }
+}
+
+test "a mix is written as it always was, and one that is not known leads home" {
+    let all: Vec<(model.Mix, str)> = [(.Song("1"), "mix:track:1"), (.Artist("2"), "mix:artist:2"), (.Mood("chill"), "mix:flow:chill"), (.Station("3"), "mix:live:3"), (.Smart("daily"), "mix:smart:daily"), (.Library, "mix:library")]
+    for (mix, text) in all { assert place_name(.Mix(mix.clone())) == text && place_named(text) == .Mix(mix.clone()) }
+    assert place_named("mix:new:1") == .Home && place_named("mix:odd") == .Home
+}

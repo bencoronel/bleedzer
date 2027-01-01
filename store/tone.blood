@@ -1,0 +1,19 @@
+namespace store
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Blue, Lava, Magenta, Orange, Purple, Acid, Aurora, Orchid, Vanilla, Emerald, Love }
+
+pub const TONES: [Tone; 11] = [.Blue, .Lava, .Magenta, .Orange, .Purple, .Acid, .Aurora, .Orchid, .Vanilla, .Emerald, .Love]
+
+/// As it is remembered, and as it is read.
+pub fn Tone.names(t: Tone) -> (str, str) {
+    match t {
+        .Blue => ("blue", "Blue"), .Lava => ("lava", "Lava"), .Magenta => ("magenta", "Magenta"), .Orange => ("orange", "Orange"), .Purple => ("purple", "Purple")
+        .Acid => ("acid", "Acid"), .Aurora => ("aurora", "Aurora"), .Orchid => ("orchid", "Orchid"), .Vanilla => ("vanilla", "Vanilla"), .Emerald => ("emerald", "Emerald"), .Love => ("love", "Love")
+    }
+}
+
+pub fn tone_named(name: str) -> Tone {
+    for t in TONES { if t.names().0 == name { return t } }
+    .Lava
+}

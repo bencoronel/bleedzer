@@ -65,6 +65,11 @@ priv fn formats(id: str, best: model.Quality) -> str {
     std.text.join(["{\"cipher\":\"BF_CBC_STRIPE\",\"format\":\"${n}\"}" for n in names], ",")
 }
 
+/// The quality of what a whole song came as; an upload has none.
+pub fn quality_of(format: str) -> Option<model.Quality> {
+    match format { "FLAC" => .Some(.Flac), "MP3_320" => .Some(.Mp3_320), "MP3_128" => .Some(.Mp3_128), _ => .None }
+}
+
 /// The address and whether it is striped; "" when Deezer offers nothing for this token.
 priv fn Session.media(mut s: Session, id: str, token: str, best: model.Quality) -> (str, bool, str) needs { net.Http } fails { Failed } {
     loop (again: bool = s.arl != "") {
@@ -234,12 +239,10 @@ fn Session.context(s: Session, from: Option<model.Place>) -> str {
         .Artist(x) => { kind = "artist_top"; id = x.clone() }
         .Search(x) => { kind = "search_page"; id = x.clone() }
         .Flow => { kind = "flow"; id = "deezer" }
-        .Mix(of) => {
-            if after(of, "flow:") is .Some(x) { kind = "flow"; id = x }
-            if after(of, "artist:") is .Some(x) { kind = "artist_smartradio"; id = x }
-            if after(of, "smart:") is .Some(x) { kind = "smarttracklist_page"; id = x }
-            if of == "library" { kind = "libraryshuffle"; id = "libraryshuffle" }
-        }
+        .Mix(.Mood(x)) => { kind = "flow"; id = x.clone() }
+        .Mix(.Artist(x)) => { kind = "artist_smartradio"; id = x.clone() }
+        .Mix(.Smart(x)) => { kind = "smarttracklist_page"; id = x.clone() }
+        .Mix(.Library) => { kind = "libraryshuffle"; id = "libraryshuffle" }
         _ => {}
     }
     if kind == "" || id == "" { return "" }

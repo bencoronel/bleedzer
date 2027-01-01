@@ -1,0 +1,55 @@
+/// The files as v0.3.0 wrote them: what people have on disk has to go on being read, and written in the same words.
+namespace store
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/d/bleedzer")?
+    std.sys.Fs.write_atomic("/d/bleedzer/$path", text)?
+}
+
+priv fn kept(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read("/d/bleedzer/$path")?.to_str()? }
+
+priv const SETTINGS: str = "{\"volume\":0.5,\"even_volume\":false,\"quality\":\"mp3_320\",\"zoom\":1.5,\"width\":1000.0,\"height\":700.0,\"shuffle\":true,\"repeat\":\"one\",\"page\":\"playlist:7\",\"notifications\":true,\"folded\":true,\"pins\":[{\"place\":\"mix:artist:27\",\"title\":\"Mix\",\"sub\":\"s\",\"cover\":\"https://c\",\"round\":true}],\"volume_curve\":4,\"close_to_tray\":true,\"start_in_tray\":true,\"color\":\"orchid\",\"light\":true,\"lang\":\"es\",\"flow_pinned\":false,\"shut_quick\":true,\"shut_lists\":true,\"side_width\":300.0,\"queue_open\":true}"
+priv const SONG: str = "{\"id\":\"1\",\"title\":\"a\",\"artists\":[{\"id\":\"2\",\"name\":\"b\",\"picture\":\"\",\"fans\":3}],\"album_id\":\"4\",\"album\":\"c\",\"cover\":\"https://c\",\"ms\":5,\"explicit\":true,\"loved\":true,\"playable\":false,\"stream\":\"\",\"added\":\"31/12/2026\"}"
+
+test "what v0.3.0 left is read, and written back just the same" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/d")
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/d")
+        put("settings.json", SETTINGS)?
+        let set = Settings.load()
+        assert !set.chosen.even && set.repeat == .One && set.page == .Playlist("7") && set.chosen.pins[0].place == .Mix(.Artist("27")) && set.chosen.curve == 4 && set.chosen.tone == .Orchid && set.chosen.side_wide == 300.0
+        // What came later goes after: older versions skip it.
+        assert set.chosen.update && set.save() && kept("settings.json")? == "${SETTINGS[..SETTINGS.len() - 1]},\"update\":true}"
+
+        let queue = "{\"at\":0,\"ms\":9,\"from\":\"mix:flow:chill\",\"total\":8,\"got\":1,\"tracks\":[$SONG]}"
+        put("queue.json", queue)?
+        let .Some(q) = load_queue() else { assert false; return }
+        assert q.tracks[0].artists[0].fans == 3 && q.tracks[0].added == "31/12/2026" && q.from == .Some(.Mix(.Mood("chill")))
+        assert save_queue(q) && kept("queue.json")? == queue
+
+        let card = "{\"place\":\"channel:channels/x\",\"title\":\"t\",\"sub\":\"\",\"note\":\"n\",\"cover\":\"\",\"round\":false,\"explicit\":true,\"color\":255,\"mine\":false}"
+        let album = "{\"id\":\"4\",\"title\":\"c\",\"artists\":[],\"cover\":\"\",\"date\":\"01/02/2003\",\"explicit\":false}"
+        let list = "{\"id\":\"7\",\"title\":\"p\",\"owner\":\"o\",\"cover\":\"\",\"tracks\":2,\"mine\":true}"
+        let shelf = "{\"title\":\"s\",\"sub\":\"\",\"more\":\"loved\",\"wrap\":true,\"albums\":[$album],\"playlists\":[$list],\"artists\":[],\"cards\":[$card],\"tracks\":[]}"
+        let pages = "{\"id\":\"9\",\"name\":\"Ana\",\"picture\":\"\",\"plan\":\"HiFi\",\"best\":\"flac\",\"pages\":[{\"place\":\"home\",\"title\":\"Home\",\"subtitle\":\"\",\"cover\":\"\",\"tracks\":[$SONG],\"total\":1,\"shelves\":[$shelf],\"note\":\"\",\"about\":\"\"}]}"
+        put("pages.json", pages)?
+        let .Some(p) = load_pages() else { assert false; return }
+        assert p.account.best == .Flac && p.pages[0].shelves[0].cards[0].color == .Some(255) && p.pages[0].shelves[0].more == .Some(.Loved)
+        assert save_pages(p) && kept("pages.json")? == pages
+
+        let hearts = "{\"account\":\"9\",\"hearts\":[{\"id\":\"1\",\"on\":true}]}"
+        put("hearts.json", hearts)?
+        assert save_hearts(load_hearts()) && kept("hearts.json")? == hearts
+        let marks = "{\"episodes\":[{\"id\":\"e1\",\"ms\":5}]}"
+        put("episodes.json", marks)?
+        assert save_marks(load_marks()) && kept("episodes.json")? == marks
+    }
+}
+
+test "every place is read back as it was written" {
+    let all: Vec<model.Place> = [
+        .Home, .Loved, .Albums, .Artists, .Playlists, .Flow, .Podcasts, .History, .Account, .Search("a:b"), .Album("1"), .Artist("2"), .Playlist("3"), .Show("4"), .Channel("channels/x:y"), .Profile("")
+        .Taste { artists: true, out: true }, .Taste { artists: true, out: false }, .Taste { artists: false, out: true }, .Taste { artists: false, out: false }
+    ]
+    for p in all { assert place_named(place_name(p)) == p }
+}

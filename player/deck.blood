@@ -1,0 +1,152 @@
+/// The player thread: `Player` decides, this does it on the speaker, the loader and the desktop.
+namespace player
+
+/// How often the speaker is looked at when nobody says anything.
+priv const BEAT_NS: u64 = 30_000_000
+/// The same while nothing sounds: then it is only for the media keys and the desktop.
+// shortcut: ten looks a second at rest; waiting on the bus and the channels together would need none.
+priv const REST_NS: u64 = 100_000_000
+
+/// Until `inbox` is closed or says `Quit`; then closes `notes`, which has what is to be announced.
+pub fn play_on(inbox: std.sync.Channel<ToPlayer>, told: std.sync.Channel<Told>, notes: std.sync.Channel<Note>, wake: () -> (), notifications: bool) needs { std.tasks.Tasks, net.Http, sound.Engine, desk.Dbus, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let jobs = std.sync.Channel.new<LoaderJob>(0)
+    let news = std.sync.Channel.new<LoaderNews>(0)
+    scope {
+        let loader = fork { loader_on(jobs, news) }
+        try { deck_loop(sound.Speaker.new()?, inbox, told, jobs, news, notes, wake, notifications) } catch {
+            sound.Failed {} => {
+                let _ = told.try_send(.Trouble("Audio cannot be used on this computer."))
+                wake()
+            }
+        }
+        let _ = jobs.try_send(.Quit)
+        notes.close()
+        loader.join_ok()
+    }
+    jobs.release()
+    news.release()
+}
+
+priv fn deck_loop(move speaker: sound.Speaker, inbox: std.sync.Channel<ToPlayer>, told: std.sync.Channel<Told>, jobs: std.sync.Channel<LoaderJob>, news: std.sync.Channel<LoaderNews>, notes: std.sync.Channel<Note>, wake: () -> (), notifications: bool) needs { sound.Engine, desk.Dbus, std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    // No session bus means no MPRIS; it still plays.
+    let media: Option<desk.Media> = try { .Some(desk.Media.open()?) } catch { desk.Failed { .. } => .None }
+    let player = Player.new(std.perf.now_ns(), notifications)
+    player.remember(store.load_marks())
+    let out: Vec<PlayerEffect> = []
+    let failing: Set<str> = Set.new()
+    loop {
+        let got = inbox.recv_timeout(if player.busy() { BEAT_NS } else { REST_NS })
+        player.clock((std.sys.Clock.wall().ns / 1_000_000_000).to_u64())
+        match move got {
+            .Ok(msg) => {
+                if msg is .Quit { break }
+                player.command(move msg, mut out)
+            }
+            .Err(e) => { if e is .Closed { break } }
+        }
+        deck_carry(speaker, media, told, jobs, notes, wake, mut out)
+        while (if media is .Some(m) { m.next() } else { Option<desk.MediaOrder>.None }) is .Some(order) {
+            player.command(asked(order), mut out)
+            deck_carry(speaker, media, told, jobs, notes, wake, mut out)
+        }
+        while news.try_recv() is .Ok(n) {
+            match move n {
+                .Opened { gen, size, preview, format, level } => {
+                    player.came_as(gen, move format)
+                    player.opened(gen, size, preview, mut out, level)
+                }
+                .Bytes { gen, bytes } => { if gen == player.gen() { speaker.push(bytes.view_of()) } }
+                .End { gen } => {
+                    if gen == player.gen() {
+                        speaker.finish()
+                        player.fetched(gen)
+                    }
+                }
+                .Ready { n, song, bytes } => { if player.ready(n, move song) { speaker.append(bytes.view_of()) } }
+                .Broke { gen, why, with, signed_out } => player.broke(gen, why, mut out, with, signed_out),
+            }
+            // `Begin` has to reach the speaker before the bytes that follow it.
+            deck_carry(speaker, media, told, jobs, notes, wake, mut out)
+        }
+        let now: u64 = std.perf.now_ns() / 1_000_000
+        player.tick(speaker.state(), now, mut out)
+        deck_carry(speaker, media, told, jobs, notes, wake, mut out)
+        if player.due(now) { keep(player, told, wake, mut failing) }
+    }
+    // The song that is sounding reaches the loader before its own `Quit`.
+    player.quit(mut out)
+    deck_carry(speaker, media, told, jobs, notes, wake, mut out)
+    keep(player, told, wake, mut failing)
+    match move media {
+        .Some(m) => m.close(),
+        .None => {}
+    }
+    speaker.close()
+}
+
+/// What fails is told and not logged here: only the window's thread writes the log.
+fn keep(player: Player, told: std.sync.Channel<Told>, wake: () -> (), mut failing: Set<str>) needs { std.sys.Env, std.sys.Fs } {
+    let queue = if player.saved() is .Some(q) { store.save_queue(q) } else { true }
+    for (what, saved) in [("the queue", queue), ("the places in the episodes", store.save_marks(player.marked()))] {
+        if store.fails_anew(mut failing, what, saved) {
+            let _ = told.try_send(.Unsaved(what.clone()))
+            wake()
+        }
+    }
+}
+
+/// What the desktop asks, as if the window had.
+priv fn asked(o: desk.MediaOrder) -> ToPlayer {
+    match o {
+        .Next => .Next, .Previous => .Previous, .Toggle => .Toggle, .Resume => .Resume, .Pause => .Pause, .Raise => .Raise
+        .Seek { ms } => .Seek { ms }, .Volume(v) => .Volume(v), .Shuffle(on) => .Shuffle(on), .Repeat(r) => .Repeat(r)
+    }
+}
+
+priv fn deck_carry(speaker: sound.Speaker, media: Option<desk.Media>, told: std.sync.Channel<Told>, jobs: std.sync.Channel<LoaderJob>, notes: std.sync.Channel<Note>, wake: () -> (), mut out: Vec<PlayerEffect>) needs { sound.Engine, desk.Dbus, std.sys.Env, std.sys.Fs } {
+    let rang = false
+    let batch = std.mem.replace(mut out, [])
+    for e in move batch {
+        match move e {
+            .SignIn(arl) => { let _ = jobs.try_send(.SignIn(arl)) }
+            .SignOut => { let _ = jobs.try_send(.SignOut) }
+            .Load { gen, track, quality } => {
+                // Silence the old song now; `Begin` starts the new one.
+                speaker.begin(.None)
+                let _ = jobs.try_send(.Load { gen, track, quality })
+            }
+            .Unload => {
+                speaker.begin(.None)
+                let _ = jobs.try_send(.Drop)
+            }
+            .Prepare { n, track, quality } => { let _ = jobs.try_send(.Prepare { n, track, quality }) }
+            .Unprepare => {
+                speaker.unappend()
+                // `Drop` ends the preparing too.
+                let _ = jobs.try_send(.Drop)
+            }
+            .Turn => speaker.turn(),
+            .Forget => {
+                // Both, whatever becomes of the first.
+                let (queue, marks) = (store.forget_queue(), store.save_marks([]))
+                if !queue || !marks {
+                    let _ = told.try_send(.Trouble("Could not delete the saved queue."))
+                    rang = true
+                }
+            }
+            .Begin { size } => speaker.begin(size),
+            .Play => speaker.play(),
+            .Pause => speaker.pause(),
+            .Seek(ms) => speaker.seek(ms),
+            .Gain(g) => speaker.volume(g),
+            .Heard(listen) => { let _ = jobs.try_send(.Heard(move listen)) }
+            .Notify(note) => { let _ = notes.try_send(move note) }
+            .Tell(t) => {
+                if t is .Now(playing) { if media is .Some(m) { m.show(playing, if playing.track is .Some(t) && t.is_song() { deezer.song_link(t.id) } else { "" }) } }
+                let _ = told.try_send(move t)
+                rang = true
+            }
+        }
+    }
+    if rang { wake() }
+}

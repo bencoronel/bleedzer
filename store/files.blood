@@ -1,0 +1,48 @@
+/// Where the files are, and how each is read, written and deleted.
+namespace store
+
+/// `~/.config/bleedzer`, or under XDG_CONFIG_HOME.
+fn settings_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.config_dir() is .Some(c) { .Some(std.path.join(c, "bleedzer")) } else { .None }
+}
+
+fn pages_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.cache_dir() is .Some(c) { .Some(std.path.join(c, "bleedzer")) } else { .None }
+}
+
+/// What `name` holds; nothing when it is missing, broken or over `most` bytes.
+priv fn read<T: std.Json>(dir: Option<str>, name: str, most: u64) -> Option<T> needs { std.sys.Fs } {
+    let .Some(d) = dir else { return .None }
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded(std.path.join(d, name), most)?
+        .Some(std.json.decode<T>(bytes.to_str()?)?)
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None }
+}
+
+/// False when it could not be written. Without a folder there is nowhere to keep things, which is no failure.
+priv fn write<T: std.Json>(dir: Option<str>, name: str, x: T) -> bool needs { std.sys.Fs } {
+    let .Some(d) = dir else { return true }
+    try {
+        std.sys.Fs.make_dir_all(d)?
+        std.sys.Fs.write_atomic(std.path.join(d, name), std.json.encode(x))?
+        true
+    } catch { std.sys.IoError => false }
+}
+
+/// A file that cannot be read makes way for a new one, and stays beside it for who wants to mend it.
+priv fn set_aside(dir: Option<str>, name: str) needs { std.sys.Fs } {
+    let .Some(d) = dir else { return }
+    let path = std.path.join(d, name)
+    // Nothing there, which is how it starts, or no way to move it: there is no more to do.
+    let _ = (try std.sys.Fs.rename(path, "$path.broken")) is .Ok(_)
+}
+
+/// False when it is still there.
+priv fn forget(dir: Option<str>, name: str) -> bool needs { std.sys.Fs } {
+    let .Some(d) = dir else { return true }
+    let path = std.path.join(d, name)
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        true
+    } catch { std.sys.IoError => false }
+}

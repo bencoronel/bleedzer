@@ -1,0 +1,13 @@
+/// The player: the queue, what to do with each thing that happens, and the threads that do it.
+Package {
+    name: "player"
+    caps: [.Clock, .Env, .Fs, .Random, .Scheduler]
+    deps: [
+        Dep { name: "model" }
+        Dep { name: "store", caps: [.Env, .Fs] }
+        Dep { name: "deezer", allow_ffi: true }
+        Dep { name: "sound", allow_ffi: true }
+        Dep { name: "desk", allow_ffi: true }
+        Dep { name: "net", allow_ffi: true }
+    ]
+}

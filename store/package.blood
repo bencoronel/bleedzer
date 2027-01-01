@@ -1,0 +1,2 @@
+/// What is kept between runs: the files and their shapes. Their names and words are read by older and newer versions.
+Package { name: "store", caps: [.Env, .Fs], deps: [Dep { name: "model" }] }

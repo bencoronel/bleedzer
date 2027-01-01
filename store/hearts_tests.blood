@@ -1,0 +1,15 @@
+namespace store
+
+test "the hearts not sent come back in order, and none leaves no file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        assert load_hearts() == Unsent {}
+        let u = Unsent { account: "1", hearts: [("7", true), ("7", false), ("9", true)] }
+        assert save_hearts(u)
+        assert load_hearts() == u
+        assert save_hearts(Unsent { account: "1" })
+        assert !std.sys.Fs.exists("/cfg/bleedzer/hearts.json")?
+        std.sys.Fs.write_atomic("/cfg/bleedzer/hearts.json", "{\"hearts\": [")?
+        assert load_hearts() == Unsent {}
+    }
+}

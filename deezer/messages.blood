@@ -1,0 +1,95 @@
+/// What the library's thread is asked and what it answers.
+namespace deezer
+
+/// To the thread that has the Deezer session.
+pub enum Ask {
+    /// The `arl` that came back from the browser. Never show or log it.
+    SignIn(str)
+    /// Once more with the same one, after an `Offline`.
+    SignInAgain
+    SignOut
+    /// Open the browser on the sign-in page and wait for it to come back.
+    BeginSignIn
+    CancelSignIn
+    /// Load a place for the screen. One that has another behind it is not asked for: the person has left it.
+    Look(model.Place)
+    /// Every record of the artist with this id: their page comes with the first ones only. Answered with `Records`; a failure is not told.
+    Records(str)
+    /// Load a place, from track `from` on.
+    Open { place: model.Place, from: u64 }
+    Words(str)
+    Love { track: str, on: bool }
+    /// Follow, or stop following, an album, artist, playlist, podcast or person.
+    Save { place: model.Place, on: bool }
+    AddTo { playlist: str, tracks: Vec<str> }
+    RemoveFrom { playlist: str, tracks: Vec<str> }
+    /// Puts songs of a playlist, one after the other, each right after another one, or first when that is empty. Answered with one `Moved`, also when it fails.
+    MoveSongs { playlist: str, moves: Vec<(str, str)> }
+    /// It starts with `tracks`.
+    NewPlaylist { title: str, about: str, privacy: model.Privacy, tracks: Vec<str> = [] }
+    EditPlaylist { id: str, title: str, about: str, privacy: model.Privacy }
+    DeletePlaylist(str)
+    /// More songs for the queue that came from `place`, from track `from` on. Answered with `Refilled`, also when it fails.
+    Refill { place: model.Place, from: u64 }
+    /// Do not suggest this song again.
+    Dislike(str)
+    /// What people search for that starts like this. Answered with `Suggested`.
+    Suggest(str)
+    /// A link to something of Deezer's. Answered with `Go`.
+    Link(str)
+    /// The notices of the bell. Answered with `Notices`; a failure is not told.
+    Notices
+    NoticeRead(str)
+    /// Leave a song or an artist out of the recommendations, or let it back in.
+    Ban { id: str, artist: bool, on: bool }
+    /// Change the account's settings. The page comes again when it is about who the person is, and when it fails.
+    Set(model.OwnChange)
+    /// Answer in this language from now on.
+    Speak(model.Lang)
+    /// Open a page of www.deezer.com in the browser.
+    Visit(str)
+    Quit
+}
+
+/// From that thread. What it says for the person is in English: the window puts it in their language.
+pub enum News {
+    SignedIn(model.Account)
+    /// The person asked for it.
+    SignedOut
+    /// The session ran out, or Deezer refused the `arl`.
+    Expired { why: str }
+    /// Deezer could not be reached to sign in; the `arl` may be good. `why` and `with` as in `Failed`.
+    Offline { why: str, with: str = "" }
+    /// The keyring has no session to open.
+    Nobody
+    /// A song's move within its playlist was settled.
+    Moved
+    Here(model.Page)
+    /// More tracks for a page that is here already.
+    More { place: model.Place, from: u64, tracks: Vec<model.Track> }
+    Records { artist: str, albums: Vec<model.Album> }
+    Words { track: str, words: model.Lyrics }
+    /// It is not known whether it has any.
+    NoWords { track: str, why: str, with: str }
+    /// For the queue; no tracks when there are none left or it failed.
+    Refilled { place: model.Place, from: u64, tracks: Vec<model.Track>, total: u64 }
+    Suggested { of: str, words: Vec<str> }
+    Go(model.Place)
+    Notices(Vec<model.Notice>)
+    /// A change that Deezer refused: how the song, or the place in the library, stays.
+    Loved { track: str, on: bool }
+    /// Deezer has this heart now.
+    LoveSent { track: str, on: bool }
+    Saved { place: model.Place, on: bool }
+    /// The playlist with this id is gone.
+    Deleted(str)
+    /// The app was started again: bring the window back.
+    Raise
+    Done(str)
+    /// The desktop could not do something.
+    Trouble(str)
+    /// Songs were taken out of a playlist.
+    Removed
+    /// `with` goes in the hole of `why`.
+    Failed { place: Option<model.Place>, why: str, with: str = "" }
+}

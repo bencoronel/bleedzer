@@ -1,6 +1,9 @@
 /// Deezer's own servers, as its web player uses them.
 namespace deezer
 
+/// Its web, where whatever has a page is.
+pub const SITE: str = "https://www.deezer.com"
+
 /// The address to open in the browser; it ends in `deezer://autolog/<arl>`.
 pub const LOGIN: str = "https://account.deezer.com/en/login/?source=electron&redirect_uri=https://www.deezer.com/desktop/login/electron/callback?source=electron"
 

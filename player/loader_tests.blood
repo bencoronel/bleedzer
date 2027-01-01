@@ -1,0 +1,127 @@
+namespace player
+
+priv fn episode(id: str) -> model.Track { model.Track { id: id.clone(), title: id.clone(), ms: 1000, stream: "https://x.test/$id.mp3" } }
+
+/// Prepares `e1` with `next` waiting: what comes back, the news, and how many requests went out.
+priv fn prepared(replies: std.sync.Channel<net.Response>, seen: std.sync.Channel<net.Request>, move next: LoaderJob, heard: bool = false) -> Vec<str> needs { net.Http, std.sys.Random } {
+    let jobs = std.sync.Channel.new<LoaderJob>(0)
+    let news = std.sync.Channel.new<LoaderNews>(0)
+    let _ = replies.try_send(net.Response { status: 200, body: std.text.into_bytes("sound").into_vec() })
+    if heard { let _ = jobs.try_send(.Heard(deezer.Listen { track: "0", format: "FLAC" })) }
+    let _ = jobs.try_send(move next)
+    let session = deezer.Session.open("")
+    let waiting: Vec<deezer.Listen> = []
+    let out: Vec<str> = []
+    let later = std.VecDeque.new<LoaderJob>()
+    prepare_song(mut session, mut waiting, 9, episode("e1"), .Flac, jobs, news, mut later)
+    while later.pop_front() is .Some(job) { out.push(if job is .Load { .. } { "load back" } else { "job back" }) }
+    while news.try_recv() is .Ok(n) {
+        out.push(match n {
+            .Opened { gen, .. } => "opened $gen",
+            .Bytes { bytes, .. } => "bytes ${bytes.len()}",
+            .End { .. } => "end",
+            .Ready { n, bytes, .. } => "ready $n ${bytes.len()}",
+            .Broke { .. } => "broke",
+        })
+    }
+    let asked: u64 = 0
+    while seen.try_recv() is .Ok(_) { asked += 1 }
+    out.push("asked $asked")
+    jobs.release()
+    news.release()
+    out
+}
+
+test "a prepared song goes on from what is here, and another one drops it" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    provide { net.Http.Fake(replies, seen, 7), std.sys.Random.Fixed } {
+        assert prepared(replies, seen, .Load { gen: 4, track: episode("e1"), quality: .Flac }) == ["opened 4", "bytes 5", "end", "asked 1"]
+        // The play that has just ended does not drop it.
+        assert prepared(replies, seen, .Load { gen: 6, track: episode("e1"), quality: .Flac }, true).slice(0, 1) == ["opened 6"]
+        assert prepared(replies, seen, .Load { gen: 5, track: episode("e2"), quality: .Flac }) == ["load back", "asked 1"]
+        // With nothing else to do, it is handed over whole.
+        assert loaded(replies, [.Prepare { n: 3, track: episode("e1"), quality: .Flac }]) == ["ready 3 5"]
+    }
+}
+
+/// The news as words.
+priv fn news_words(news: std.sync.Channel<LoaderNews>) -> Vec<str> {
+    let out: Vec<str> = []
+    while news.try_recv() is .Ok(n) {
+        out.push(match n {
+            .Opened { gen, .. } => "opened $gen",
+            .Bytes { bytes, .. } => "bytes ${bytes.len()}",
+            .End { .. } => "end",
+            .Ready { n, bytes, .. } => "ready $n ${bytes.len()}",
+            .Broke { .. } => "broke",
+        })
+    }
+    out
+}
+
+/// Runs the loader over `queued`, all of it there before the song starts to come.
+priv fn loaded(replies: std.sync.Channel<net.Response>, move queued: Vec<LoaderJob>) -> Vec<str> needs { net.Http, std.sys.Random } {
+    let jobs = std.sync.Channel.new<LoaderJob>(0)
+    let news = std.sync.Channel.new<LoaderNews>(0)
+    let _ = replies.try_send(net.Response { status: 200, body: std.text.into_bytes("sound").into_vec() })
+    for j in move queued { let _ = jobs.try_send(move j) }
+    jobs.close()
+    loader_on(jobs, news)
+    let out = news_words(news)
+    jobs.release()
+    news.release()
+    out
+}
+
+/// Pours `e1` with `queued` waiting: the news, and what is left to do.
+priv fn poured(replies: std.sync.Channel<net.Response>, move queued: Vec<LoaderJob>) -> Vec<str> needs { net.Http } {
+    let jobs = std.sync.Channel.new<LoaderJob>(0)
+    let news = std.sync.Channel.new<LoaderNews>(0)
+    let _ = replies.try_send(net.Response { status: 200, body: std.text.into_bytes("sound").into_vec() })
+    for j in move queued { let _ = jobs.try_send(move j) }
+    let later = std.VecDeque.new<LoaderJob>()
+    let session = deezer.Session.open("")
+    let out: Vec<str> = []
+    try { fetch_song(mut session, 1, episode("e1"), .Flac, jobs, news, mut later)? } catch {
+        deezer.Failed { why, .. } => out.push(why.clone())
+    }
+    for n in news_words(news) { out.push(n.clone()) }
+    while later.pop_front() is .Some(job) {
+        out.push(match job {
+            .SignIn(arl) => "then sign in $arl",
+            .Load { gen, .. } => "then load $gen",
+            .Drop => "then drop",
+            _ => "then other",
+        })
+    }
+    jobs.release()
+    news.release()
+    out
+}
+
+test "signing in, signing out or a play to tell leave the song that is coming alone" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    provide { net.Http.Fake(replies, seen, 7), std.sys.Random.Fixed } {
+        let load: LoaderJob = .Load { gen: 1, track: episode("e1"), quality: .Flac }
+        assert loaded(replies, [load, .SignIn("x"), .SignOut, .Heard(deezer.Listen { track: "0", format: "FLAC" })]) == ["opened 1", "bytes 5", "end"]
+        assert poured(replies, [.SignIn("x")]) == ["opened 1", "bytes 5", "end", "then sign in x"]
+    }
+}
+
+test "what ends the song that is coming is done after what was asked before it" {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    provide { net.Http.Fake(replies, seen, 7), std.sys.Random.Fixed } {
+        let next: LoaderJob = .Load { gen: 2, track: episode("e2"), quality: .Flac }
+        assert poured(replies, [.SignIn("x"), next]) == ["opened 1", "then sign in x", "then load 2"]
+        assert poured(replies, [.Drop]) == ["opened 1", "then drop"]
+    }
+}

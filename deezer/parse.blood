@@ -108,21 +108,31 @@ priv fn playable(d: std.json.Value) -> bool {
     true
 }
 
+/// The id, title and cover of a song's album. Of one that Deezer took down, neither the page nor the cover are left: it is
+/// that of the song that stands in for it, which is also the one that sounds.
+priv fn record(d: std.json.Value) -> (str, str, str) {
+    if d.get_view("FALLBACK") is .Some(f) { if text(f, "ALB_ID") != "" { return record(f) } }
+    (text(d, "ALB_ID"), text(d, "ALB_TITLE"), image("cover", text(d, "ALB_PICTURE")))
+}
+
 priv fn track(d: std.json.Value) -> model.Track {
     let title = text(d, "SNG_TITLE")
     let version = text(d, "VERSION")
     if version != "" { title.push(" $version") }
+    let (album_id, album, cover) = record(d)
     model.Track {
         id: text(d, "SNG_ID")
         title
         artists: artists(d)
-        album_id: text(d, "ALB_ID")
-        album: text(d, "ALB_TITLE")
-        cover: image("cover", text(d, "ALB_PICTURE"))
+        album_id
+        album
+        cover
         ms: num(d, "DURATION") * 1000
         explicit: flag(d, "EXPLICIT_LYRICS")
         playable: playable(d)
         added: day_of(d, "DATE_ADD")
+        number: num(d, "TRACK_NUMBER")
+        disc: num(d, "DISK_NUMBER")
     }
 }
 
@@ -184,9 +194,9 @@ priv fn after(s: str, head: str) -> Option<str> {
 }
 
 priv fn place_of(kind: str, id: str, target: str) -> Option<model.Place> {
-    if kind == "smarttracklist" && id != "" { return .Some(.Mix("smart:$id")) }
-    if kind == "livestream" && id != "" { return .Some(.Mix("live:$id")) }
-    if kind == "flow" { return .Some(if id == "default" || id == "" { .Flow } else { .Mix("flow:$id") }) }
+    if kind == "smarttracklist" && id != "" { return .Some(.Mix(.Smart(id.clone()))) }
+    if kind == "livestream" && id != "" { return .Some(.Mix(.Station(id.clone()))) }
+    if kind == "flow" { return .Some(if id == "default" || id == "" { .Flow } else { .Mix(.Mood(id.clone())) }) }
     if after(target, "/album/") is .Some(x) { return .Some(.Album(x)) }
     if after(target, "/artist/") is .Some(x) { return .Some(.Artist(x)) }
     if after(target, "/playlist/") is .Some(x) { return .Some(.Playlist(x)) }

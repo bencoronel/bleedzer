@@ -1,6 +1,7 @@
 /// Deezer: session, catalogue, library, words, and where the sound is.
 Package {
     name: "deezer"
+    caps: []
     deps: [
         Dep { name: "model" }
         Dep { name: "net", allow_ffi: true }

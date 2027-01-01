@@ -1,0 +1,62 @@
+/// What the player's thread is told and what it says.
+namespace player
+
+/// To the thread that plays.
+pub enum ToPlayer {
+    /// The session to fetch sound with. Never show or log it.
+    SignedIn(str)
+    /// The person left: the queue goes too.
+    SignedOut
+    /// The session ran out: it stops, and the queue stays.
+    Expired
+    /// Play this list from row `at`. `from` is where it came from, and `total` how many tracks there are there.
+    Play { tracks: Vec<model.Track>, at: u64, from: Option<model.Place>, total: u64 }
+    /// The queue of the last run, paused at `ms` of its row `at`. `got` is how many tracks of `from` had come.
+    Restore { tracks: Vec<model.Track>, at: u64, from: Option<model.Place>, total: u64, got: u64, ms: u64 }
+    Refilled { place: model.Place, from: u64, tracks: Vec<model.Track>, total: u64 }
+    Next, Previous, Toggle, Resume, Pause
+    Seek { ms: u64 }
+    /// 0 to 1.
+    Volume(f32)
+    Shuffle(bool)
+    Repeat(model.Repeat)
+    /// A heart given or taken: the queue that is kept has it too.
+    Love { track: str, on: bool }
+    /// Songs, after the song that plays or at the end.
+    AddAll { tracks: Vec<model.Track>, next: bool }
+    /// How the volume bends: 1 is a straight line, 4 is Deezer's own.
+    Curve(u64)
+    Notifications(bool)
+    Drop { row: u64 }
+    Move { row: u64, to: u64 }
+    /// Leaves only the song that plays.
+    Clear
+    /// The queue as it was before a removal; the song that plays goes on.
+    PutBack { tracks: Vec<model.Track>, at: u64 }
+    /// Every song at about the same loudness, as Deezer measures it.
+    Even(bool)
+    Jump { row: u64 }
+    Quality(model.Quality)
+    Raise
+    Quit
+}
+
+pub enum Told {
+    Now(model.Playing)
+    /// The queue in playing order, and the row that plays.
+    Queue { tracks: Vec<model.Track>, at: u64 }
+    /// The queue from `place` is about to run out: ask for what comes after track `from`.
+    Short { place: model.Place, from: u64 }
+    Trouble(str)
+    /// This could not be saved: for the log, not for the person.
+    Unsaved(str)
+    /// The song `title` could not be played, and why; `with` goes in the hole of `why`.
+    Broke { title: str, why: str, with: str }
+    /// A song could not be fetched because the session no longer opens.
+    Expired
+    /// The desktop asked to bring the window to the front.
+    Raise
+}
+
+/// What a notification says of a song; `cover` is an address.
+pub struct Note { pub title: str, pub text: str, pub cover: str = "" }

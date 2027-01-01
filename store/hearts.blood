@@ -1,0 +1,26 @@
+/// The hearts that Deezer had not been told of when the app closed, in `hearts.json` beside the settings.
+namespace store
+
+priv const HEARTS_BYTES: u64 = 4_194_304
+
+/// In the order they were given. Whose they are goes with them.
+@derive(Eq)
+pub struct Unsent { pub account: str = "", pub hearts: Vec<(str, bool)> = [] }
+
+@derive(std.Json)
+priv struct HeartsFile { account: str = "", hearts: Vec<HeartFile> = [] }
+
+@derive(std.Json)
+priv struct HeartFile { id: str = "", on: bool = false }
+
+/// With none there is no file. False when it could not be written.
+pub fn save_hearts(u: Unsent) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if u.hearts.is_empty() { return forget(settings_dir(), "hearts.json") }
+    write(settings_dir(), "hearts.json", HeartsFile { account: u.account.clone(), hearts: [HeartFile { id: h.0.clone(), on: h.1 } for h in u.hearts] })
+}
+
+/// A missing or broken file means none.
+pub fn load_hearts() -> Unsent needs { std.sys.Env, std.sys.Fs } {
+    let .Some(f) = read<HeartsFile>(settings_dir(), "hearts.json", HEARTS_BYTES) else { return Unsent {} }
+    Unsent { account: f.account.clone(), hearts: [(h.id.clone(), h.on) for h in f.hearts] }
+}

@@ -21,8 +21,8 @@ priv fn asked(seen: std.sync.Channel<net.Request>) -> Vec<str> {
 }
 
 test "ids and numbers come as text or number, and fields may be missing" {
-    let a = track(value("{\"SNG_ID\":-5,\"SNG_TITLE\":\"x\",\"VERSION\":\"(Live)\",\"DURATION\":\"3\",\"ART_ID\":27,\"ART_NAME\":\"Ana\",\"ALB_PICTURE\":\"ab12\",\"EXPLICIT_LYRICS\":\"1\"}"))
-    assert a.id == "-5" && a.title == "x (Live)" && a.ms == 3000 && a.explicit && a.playable
+    let a = track(value("{\"SNG_ID\":-5,\"SNG_TITLE\":\"x\",\"VERSION\":\"(Live)\",\"DURATION\":\"3\",\"DISK_NUMBER\":\"2\",\"TRACK_NUMBER\":\"4\",\"ART_ID\":27,\"ART_NAME\":\"Ana\",\"ALB_PICTURE\":\"ab12\",\"EXPLICIT_LYRICS\":\"1\"}"))
+    assert a.id == "-5" && a.title == "x (Live)" && a.ms == 3000 && a.number == 4 && a.disc == 2 && a.explicit && a.playable
     assert a.artists.len() == 1 && a.artists[0].id == "27"
     assert std.text.ends_with(a.cover, "/cover/ab12/250x250-000000-80-0-0.jpg")
     let b = track(value("{\"SNG_ID\":\"7\",\"RIGHTS\":{},\"ALB_PICTURE\":\"../x\"}"))
@@ -30,12 +30,20 @@ test "ids and numbers come as text or number, and fields may be missing" {
     assert track(value("[]")).id == ""
 }
 
+test "a song whose album was taken down has the album of the one that stands in for it" {
+    let old = "\"SNG_ID\":\"7\",\"ALB_ID\":\"1\",\"ALB_TITLE\":\"Old\",\"ALB_PICTURE\":\"ab1\""
+    let a = track(value("{$old,\"FALLBACK\":{\"SNG_ID\":\"8\",\"ALB_ID\":\"2\",\"ALB_TITLE\":\"New\",\"ALB_PICTURE\":\"ab2\"}}"))
+    assert a.id == "7" && a.album_id == "2" && a.album == "New" && std.text.contains(a.cover, "/cover/ab2/")
+    let b = track(value("{$old,\"FALLBACK\":{\"SNG_ID\":\"8\"}}"))
+    assert b.album_id == "1" && b.album == "Old" && std.text.contains(b.cover, "/cover/ab1/")
+}
+
 test "a section of Deezer's own pages keeps what can be opened" {
     let sh = section(value("{\"title\":\"Para ti\",\"layout\":\"grid\",\"target\":\"/channels/new\",\"items\":[{\"type\":\"album\",\"title\":\"Uno\",\"target\":\"/album/12\",\"pictures\":[{\"type\":\"cover\",\"md5\":\"ab12\"}],\"data\":{\"ART_ID\":\"3\",\"ART_NAME\":\"Ana\",\"DIGITAL_RELEASE_DATE\":\"2026-12-31\"}},{\"type\":\"channel\",\"title\":\"Rock\",\"target\":\"/channels/rock\",\"background_color\":\"#FF0010\"},{\"type\":\"flow\",\"id\":\"chill\",\"title\":\"Relax\"},{\"type\":\"livestream\",\"title\":\"Radio\",\"target\":\"/radio/1\"}]}"), .En)
     assert sh.title == "Para ti" && sh.wrap && sh.more == .Some(.Channel("channels/new")) && sh.cards.len() == 3
     assert sh.cards[0].place == .Album("12") && sh.cards[0].note == "Released on 31/12/2026" && std.text.contains(sh.cards[0].cover, "/cover/ab12/")
     assert sh.cards[1].color == .Some(0xFF0010) && hue("#zz0010").is_none()
-    assert sh.cards[2].place == .Mix("flow:chill") && sh.cards[2].round
+    assert sh.cards[2].place == .Mix(.Mood("chill")) && sh.cards[2].round
 }
 
 test "a playlist's card counts in the language of the app, not of the account" {
@@ -135,7 +143,7 @@ priv fn drain(mut p: Source, mut out: std.bytes.Bytes) needs { net.Http } fails 
     while p.read(mut out)? {}
 }
 
-priv fn worker(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) -> u64 needs { net.Http } {
+priv fn worker(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<Ask>, news: std.sync.Channel<News>) -> u64 needs { net.Http } {
     // A network failure, a library with no account, an arl that opens nothing, and the catalogue after it.
     let _ = replies.try_send(net.Response { status: 0 })
     hello(replies, "0")
@@ -175,8 +183,8 @@ test "the preview without a session, the whole track from the web secret" {
 test "the library thread survives failures" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -186,7 +194,7 @@ test "the library thread survives failures" {
     }
     assert news.try_recv() is .Ok(.Failed { place: .Some(.Search(_)), .. })
     assert news.try_recv() is .Ok(.Failed { place: .Some(.Loved), .. })
-    assert news.try_recv() is .Ok(.SignedOut { .. })
+    assert news.try_recv() is .Ok(.Expired { .. })
     assert news.try_recv() is .Ok(.More { from: 50, .. })
 }
 
@@ -198,10 +206,11 @@ priv fn signed_in(replies: std.sync.Channel<net.Response>, seen: std.sync.Channe
     assert who.id == "5" && who.name == "Ana" && who.best == .Mp3_320
 
     results(replies, "{\"data\":[{\"SNG_ID\":\"7\"}]}")
-    results(replies, "{\"sections\":[{\"title\":\"Para ti\",\"layout\":\"horizontal-grid\",\"items\":[{\"type\":\"smarttracklist\",\"id\":\"daily-1\",\"title\":\"daily 1\",\"target\":\"/smarttracklist/daily-1\",\"data\":{\"COVER\":{\"MD5\":\"ab12\",\"TYPE\":\"cover\"}}},{\"type\":\"livestream\",\"id\":\"16260\",\"title\":\"LOS40\"}]}]}")
+    results(replies, "{\"sections\":[{\"title\":\"Para ti\",\"layout\":\"horizontal-grid\",\"items\":[{\"type\":\"smarttracklist\",\"id\":\"daily-1\",\"title\":\"daily 1\",\"target\":\"/smarttracklist/daily-1\",\"data\":{\"COVER\":{\"MD5\":\"ab12\",\"TYPE\":\"cover\"}}},{\"type\":\"livestream\",\"id\":\"16260\",\"title\":\"LOS40\"}]},{\"title\":\"Songs\",\"items\":[{\"type\":\"track\",\"id\":\"7\",\"data\":{\"SNG_ID\":7}},{\"type\":\"track\",\"id\":\"8\",\"data\":{\"SNG_ID\":8}}]}]}")
     let home = s.page(.Home, 0)?
-    assert home.shelves[0].cards[0].place == .Mix("smart:daily-1") && home.shelves[0].cards[0].cover != ""
-    assert home.shelves[0].cards[1].place == .Mix("live:16260")
+    assert home.shelves[1].tracks[0].loved && !home.shelves[1].tracks[1].loved
+    assert home.shelves[0].cards[0].place == .Mix(.Smart("daily-1")) && home.shelves[0].cards[0].cover != ""
+    assert home.shelves[0].cards[1].place == .Mix(.Station("16260"))
 
     // Deezer's own name for the favorites is in the language of the account.
     results(replies, "{\"sections\":[{\"title\":\"Para ti\",\"items\":[{\"type\":\"playlist\",\"id\":\"9\",\"title\":\"Sevdiğin şarkılar\",\"target\":\"/playlist/9\"}]}]}")
@@ -209,11 +218,11 @@ priv fn signed_in(replies: std.sync.Channel<net.Response>, seen: std.sync.Channe
     assert named.shelves[0].cards[0].place == .Loved && named.shelves[0].cards[0].title == "Favorite songs"
 
     results(replies, "{\"DATA\":{\"TITLE\":\"daily 1\",\"COVER\":{\"MD5\":\"ab12\",\"TYPE\":\"cover\"}},\"SONGS\":{\"data\":[{\"SNG_ID\":7},{\"SNG_ID\":8}]}}")
-    let daily = s.page(.Mix("smart:daily-1"), 0)?
+    let daily = s.page(.Mix(.Smart("daily-1")), 0)?
     assert daily.title == "daily 1" && daily.total == 2 && daily.tracks[0].loved && !daily.tracks[1].loved
 
     results(replies, "{\"LIVESTREAM_TITLE\":\"LOS40\",\"LIVESTREAM_URLS\":{\"data\":{\"64\":{\"aac\":\"https://r.example/a\"},\"128\":{\"mp3\":\"https://r.example/m\"}}}}")
-    assert s.page(.Mix("live:16260"), 0)?.tracks[0].stream == "https://r.example/m"
+    assert s.page(.Mix(.Station("16260")), 0)?.tracks[0].stream == "https://r.example/m"
 
     results(replies, "{\"TAB\":{\"shows\":{\"data\":[{\"SHOW_ID\":\"3\",\"SHOW_NAME\":\"Voces\"}]}}}")
     assert s.page(.Podcasts, 0)?.shelves[0].cards[0].place == .Show("3")
@@ -258,11 +267,11 @@ priv fn reports(replies: std.sync.Channel<net.Response>, seen: std.sync.Channel<
     s.listened(Listen { track: "7", format: "FLAC", from: .Some(.Loved), began: 1000, ended: 1200, secs: 150, whole: true, seeks: 2, pauses: 1, shuffle: true, stream_id: "u-1", next: "8" })?
     assert sent(seen) == ["{\"params\":{\"timestamp\":1000,\"ts_listen\":1200,\"type\":1,\"lt\":150,\"stat\":{\"seek\":2,\"pause\":1,\"sync\":0},\"ctxt\":{\"t\":\"playlist_page\",\"id\":\"9\"},\"media\":{\"id\":\"7\",\"type\":\"song\",\"format\":\"FLAC\"},\"payload\":{},\"dev\":{\"v\":\"bleedzer\",\"t\":0},\"ls\":[],\"is_shuffle\":true,\"stream_id\":\"u-1\"},\"next_media\":{\"media\":{\"id\":\"8\",\"type\":\"song\"}}}"]
 
-    assert s.context(.Some(.Mix("flow:chill"))) == ",\"ctxt\":{\"t\":\"flow\",\"id\":\"chill\"}"
-    assert s.context(.Some(.Mix("artist:27"))) == ",\"ctxt\":{\"t\":\"artist_smartradio\",\"id\":\"27\"}"
-    assert std.text.contains(s.context(.Some(.Mix("smart:d"))), "smarttracklist_page")
-    assert std.text.contains(s.context(.Some(.Mix("library"))), "libraryshuffle")
-    assert s.context(.Some(.Mix("track:1"))) == "" && s.context(.None) == ""
+    assert s.context(.Some(.Mix(.Mood("chill")))) == ",\"ctxt\":{\"t\":\"flow\",\"id\":\"chill\"}"
+    assert s.context(.Some(.Mix(.Artist("27")))) == ",\"ctxt\":{\"t\":\"artist_smartradio\",\"id\":\"27\"}"
+    assert std.text.contains(s.context(.Some(.Mix(.Smart("d")))), "smarttracklist_page")
+    assert std.text.contains(s.context(.Some(.Mix(.Library))), "libraryshuffle")
+    assert s.context(.Some(.Mix(.Song("1")))) == "" && s.context(.None) == ""
 
     // Without network they wait; the next one takes them along, and a refused one is dropped.
     let waiting: Vec<Listen> = []
@@ -291,7 +300,7 @@ test "a play is told as Deezer's apps do, and waits for the network in memory" {
     }
 }
 
-priv fn refills(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>, seen: std.sync.Channel<net.Request>) needs { net.Http } {
+priv fn refills(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<Ask>, news: std.sync.Channel<News>, seen: std.sync.Channel<net.Request>) needs { net.Http } {
     // Further songs of a search, a Flow without an account, and a list whose answer is no good.
     hello(replies, "0")
     results(replies, "{\"data\":[{\"SNG_ID\":1},{\"SNG_ID\":2},{\"SNG_ID\":3}],\"total\":3}")
@@ -306,8 +315,8 @@ priv fn refills(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel
 test "a refill gives the songs past `from`, and a failed one an empty answer and no error" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -329,10 +338,10 @@ priv fn edits(replies: std.sync.Channel<net.Response>, seen: std.sync.Channel<ne
     results(replies, "true")
     results(replies, "{\"data\":[]}")
     results(replies, "{\"DATA\":{\"PLAYLIST_ID\":\"3\",\"PARENT_USER_ID\":\"5\",\"STATUS\":2,\"DESCRIPTION\":\"d\"},\"SONGS\":{\"data\":[],\"total\":0}}")
-    s.edit_playlist("3", "a \"b\"", "c", 2)?
+    s.edit_playlist("3", "a \"b\"", "c", .Shared)?
     s.delete_playlist("3")?
     let page = s.page(.Playlist("3"), 0)?
-    assert page.mine && page.kind == 2 && page.about == "d"
+    assert page.mine && page.privacy == .Shared && page.about == "d"
     let sent: Vec<str> = []
     while seen.try_recv() is .Ok(r) { sent.push("${r.url} ${std.bytes.to_str(r.body) ?? ""}") }
     assert sent.len() == 5
@@ -365,7 +374,7 @@ priv fn additions(replies: std.sync.Channel<net.Response>, seen: std.sync.Channe
     assert (try s.add_to("3", ["1", "2"])).is_err()
     let _ = asked(seen)
     results(replies, "7")
-    s.new_playlist("a", "", 1, ["1", "2", "1"])?
+    s.new_playlist("a", "", .Private, ["1", "2", "1"])?
     assert std.text.contains(sent_body(seen, "playlist.create"), "\"songs\":[[\"1\",0],[\"2\",0]]}")
     results(replies, "true")
     s.save(.Profile("8"), true)?
@@ -388,7 +397,7 @@ test "songs already in a playlist do not keep the others out, and people are fol
     }
 }
 
-priv fn refused(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) needs { net.Http } {
+priv fn refused(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<Ask>, news: std.sync.Channel<News>) needs { net.Http } {
     hello(replies, "5")
     say(replies, "{\"error\":{\"DATA_ERROR\":\"no\"},\"results\":{}}")
     results(replies, "{\"data\":[]}")
@@ -412,8 +421,8 @@ test "a playlist is renamed and deleted, and the owner is told apart" {
 test "a song Deezer will not take out brings its list again" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -489,6 +498,8 @@ priv fn extras(replies: std.sync.Channel<net.Response>, seen: std.sync.Channel<n
     assert s.suggest("daf").is_empty()
 
     results(replies, "{\"data\":[{\"SNG_ID\":\"1\",\"ALB_ID\":\"302127\"}]}")
+    assert s.follow("deezer.com/track/1")? == .Album("302127")
+    results(replies, "{\"data\":[{\"SNG_ID\":\"1\",\"ALB_ID\":\"9\",\"FALLBACK\":{\"SNG_ID\":\"2\",\"ALB_ID\":\"302127\"}}]}")
     assert s.follow("deezer.com/track/1")? == .Album("302127")
 
     let _ = asked(seen)
@@ -687,9 +698,7 @@ test "the settings of the account are read and changed" {
     }
 }
 
-test "a birthday is a real day, written as in Spain" {
-    assert iso_day(" 3/5/1990 ") == "1990-05-03" && iso_day("31/12/2026") == "2026-12-31"
-    for bad in ["", "31/02/1990", "1990-05-03", "3/5/90", "a/b/c", "3/5/0190"] { assert iso_day(bad) == "" }
+test "a birthday is written as in Spain" {
     assert birthday("0000-00-00") == "" && birthday("1990-05-03") == "03/05/1990"
 }
 
@@ -785,7 +794,7 @@ test "the whole library comes by stretches, whatever Deezer makes of `start`" {
     }
 }
 
-priv fn left_behind(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) needs { net.Http } {
+priv fn left_behind(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<Ask>, news: std.sync.Channel<News>) needs { net.Http } {
     hello(replies, "5")
     results(replies, "true")
     results(replies, "{\"data\":[]}")
@@ -803,8 +812,8 @@ priv fn left_behind(replies: std.sync.Channel<net.Response>, inbox: std.sync.Cha
 test "a page with another behind it is not asked for, and the rest keeps its order" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.release(move inbox)
@@ -819,7 +828,7 @@ test "a page with another behind it is not asked for, and the rest keeps its ord
     assert asked(seen).len() == 4
 }
 
-priv fn leaving(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) needs { net.Http } {
+priv fn leaving(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<Ask>, news: std.sync.Channel<News>) needs { net.Http } {
     hello(replies, "5")
     results(replies, "true")
     let _ = inbox.try_send(.SignIn("abc"))
@@ -833,8 +842,8 @@ priv fn leaving(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel
 test "on the way out no page is asked for, and a change still goes" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -851,8 +860,8 @@ test "on the way out no page is asked for, and a change still goes" {
 test "hearts wait for the network and arrive in the order they were given" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -881,8 +890,8 @@ test "hearts wait for the network and arrive in the order they were given" {
 test "on the way out the changes go first, then the hearts, and nothing is read" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -906,8 +915,8 @@ test "on the way out the changes go first, then the hearts, and nothing is read"
 test "a heart without a session is not told as refused" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -920,7 +929,7 @@ test "a heart without a session is not told as refused" {
     assert told > 0
 }
 
-priv fn no_network(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) needs { net.Http } {
+priv fn no_network(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<Ask>, news: std.sync.Channel<News>) needs { net.Http } {
     // No network, a server that is down, a page of some hotel's wifi, and at last Deezer.
     let _ = replies.try_send(net.Response { status: 0 })
     let _ = replies.try_send(net.Response { status: 503 })
@@ -930,6 +939,7 @@ priv fn no_network(replies: std.sync.Channel<net.Response>, inbox: std.sync.Chan
     let _ = inbox.try_send(.SignIn("s3cret"))
     for _ in 0..3 { let _ = inbox.try_send(.SignInAgain) }
     let _ = inbox.try_send(.SignIn("dead"))
+    let _ = inbox.try_send(.SignOut)
     let _ = inbox.try_send(.Quit)
     library_on(inbox, news, { => () })
 }
@@ -937,8 +947,8 @@ priv fn no_network(replies: std.sync.Channel<net.Response>, inbox: std.sync.Chan
 test "a sign-in without network is told apart from a refused one, and goes again with the same arl" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.close_drain(move inbox) { move _a => () }
@@ -947,11 +957,12 @@ test "a sign-in without network is told apart from a refused one, and goes again
         no_network(replies, inbox, news)
     }
     for _ in 0..3 {
-        let .Ok(.Offline(why)) = news.try_recv() else { assert false; return }
-        assert why != "" && !std.text.contains(why, "s3cret")
+        let .Ok(.Offline { why, with }) = news.try_recv() else { assert false; return }
+        assert why != "" && !std.text.contains("$why $with", "s3cret")
     }
     assert news.try_recv() is .Ok(.SignedIn(_))
-    assert news.try_recv() is .Ok(.SignedOut { .. })
+    assert news.try_recv() is .Ok(.Expired { .. })
+    assert news.try_recv() is .Ok(.SignedOut)
     for _ in 0..4 {
         let .Ok(sent) = seen.try_recv() else { assert false; return }
         assert sent.headers[1] == ("Cookie", "arl=s3cret; ")
@@ -959,7 +970,7 @@ test "a sign-in without network is told apart from a refused one, and goes again
 }
 
 test "a page that is looked at goes before the reads that can wait, and nothing else moves" {
-    let line: std.VecDeque<model.Ask> = std.VecDeque.new()
+    let line: std.VecDeque<Ask> = std.VecDeque.new()
     line.push_back(.Open { place: .Albums, from: 0 })
     line.push_back(.Notices)
     line.push_back(.Look(.Home))
@@ -972,7 +983,7 @@ test "a page that is looked at goes before the reads that can wait, and nothing 
 }
 
 test "a page does not wait for many hearts, but the favorite songs do" {
-    let line: std.VecDeque<model.Ask> = std.VecDeque.new()
+    let line: std.VecDeque<Ask> = std.VecDeque.new()
     line.push_back(.Love { track: "1", on: true })
     line.push_back(.Love { track: "2", on: true })
     line.push_back(.Look(.Home))
@@ -1020,7 +1031,7 @@ test "a song is moved within the whole playlist, as Deezer has it" {
     }
 }
 
-priv fn artist_first(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<model.Ask>, news: std.sync.Channel<model.News>) needs { net.Http } {
+priv fn artist_first(replies: std.sync.Channel<net.Response>, inbox: std.sync.Channel<Ask>, news: std.sync.Channel<News>) needs { net.Http } {
     hello(replies, "5")
     results(replies, "{\"data\":[]}")
     results(replies, "{\"DATA\":{\"ART_ID\":\"27\",\"ART_NAME\":\"Ana\"},\"ALBUMS\":{\"data\":[{\"ALB_ID\":\"1\"}]}}")
@@ -1035,8 +1046,8 @@ priv fn artist_first(replies: std.sync.Channel<net.Response>, inbox: std.sync.Ch
 test "an artist's page does not wait for all their records" {
     let replies = std.sync.Channel.new<net.Response>(0)
     let seen = std.sync.Channel.new<net.Request>(0)
-    let inbox = std.sync.Channel.new<model.Ask>(0)
-    let news = std.sync.Channel.new<model.News>(0)
+    let inbox = std.sync.Channel.new<Ask>(0)
+    let news = std.sync.Channel.new<News>(0)
     defer std.sync.Channel.release(move replies)
     defer std.sync.Channel.release(move seen)
     defer std.sync.Channel.release(move inbox)
@@ -1052,7 +1063,7 @@ test "an artist's page does not wait for all their records" {
 }
 
 test "the records of an artist the person has left are not asked for" {
-    let line: std.VecDeque<model.Ask> = std.VecDeque.new()
+    let line: std.VecDeque<Ask> = std.VecDeque.new()
     line.push_back(.Records("27"))
     line.push_back(.Notices)
     line.push_back(.Look(.Home))
