@@ -1,0 +1,28 @@
+/// What of all that is heard goes to the log: only what went wrong. In English, whatever the window speaks.
+namespace bleedzer
+
+/// A search is the person's own words: they stay out.
+priv fn where_of(place: Option<model.Place>) -> str {
+    match place { .None => "", .Some(.Search(_)) => " (a search)", .Some(p) => " ($p)" }
+}
+
+pub fn trouble_heard(n: deezer.News) -> Option<str> {
+    match n {
+        .Failed { place, why, with } => .Some("library: ${model.Lang.En.fill(why, [with.clone()])}${where_of(place)}")
+        .NoWords { why, with, .. } => .Some("lyrics: ${model.Lang.En.fill(why, [with.clone()])}")
+        .Offline { why, with } => .Some("sign-in: ${model.Lang.En.fill(why, [with.clone()])}")
+        .Expired { why } => .Some("signed out: $why")
+        .Trouble(why) => .Some("desktop: $why")
+        _ => .None
+    }
+}
+
+pub fn trouble_told(t: player.Told) -> Option<str> {
+    match t {
+        .Broke { title, why, with } => .Some("player: “$title”: ${model.Lang.En.fill(why, [with.clone()])}")
+        .Trouble(why) => .Some("player: $why")
+        .Unsaved(what) => .Some("${what.clone()} could not be saved")
+        .Expired => .Some("player: the session no longer opens")
+        _ => .None
+    }
+}

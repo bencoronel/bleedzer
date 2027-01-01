@@ -1,0 +1,243 @@
+/// What the person, the keys and the clocks ask of the window: `on` answers each.
+namespace bleedzer
+
+@derive(Copy, Eq, Show)
+pub enum ZoomStep { Out, Reset, In }
+
+/// The settings of the app.
+pub enum SettingsMsg {
+    Even(bool)
+    Quality(model.Quality)
+    Curve(u64)
+    CurveOwn
+    CurveTyped(str)
+    Notifications(bool)
+    CloseToTray(bool)
+    Update(bool)
+    StartInTray(bool)
+    Reset
+    Zoom(ZoomStep)
+    /// The `at`th of `options_of`.
+    Opted { of: Setting, at: u64 }
+    Paint(store.Tone)
+    Light(bool)
+    Speak(model.Lang)
+}
+
+/// The settings of the account.
+pub enum AccountMsg {
+    /// What they leave to the web.
+    Web
+    /// Who the person is: written, and saved together.
+    Name(str)
+    Born(str)
+    Sex(str)
+    Save
+    /// The rest of the account is saved at once.
+    Set(model.OwnChange)
+    PickTyped(str)
+    /// The language or the country of the open dialog, by its code.
+    Picked(str)
+}
+
+/// The menu that floats.
+pub enum MenuMsg {
+    /// The keys: up or down, into or out of the one beside it, and running the line.
+    Step(i64)
+    Side(bool)
+    Run
+    /// The pointer on a line, of the menu beside when `sub`; a press on it; its wheel; the rest after moving.
+    At { line: u64, sub: bool }
+    Pick { line: u64, sub: bool }
+    Wheel { by: f32, sub: bool }
+    Due(u64)
+}
+
+/// The sidebar.
+pub enum SideMsg {
+    Fold
+    /// Its edge is dragged to here, or let go.
+    Edge { x: f32, held: bool }
+    By(f32)
+    To(f32)
+    /// Nothing has moved it since its move number `n`.
+    Still(u64)
+    QuickTab(u64)
+    /// Put it under "Quick access", or take it away.
+    Pin(model.Card)
+    Unpin(model.Place)
+    /// Fold or unfold a section.
+    Shut(u64)
+}
+
+/// Signing in and out.
+pub enum EntryMsg {
+    ArlTyped(str)
+    ArlSubmit
+    /// Start (or restart) signing in with the browser.
+    Begin
+    Cancel
+    /// With the session that is kept, after a failure of the network.
+    Again
+    Guest
+    Show
+    SignOut
+}
+
+/// The dialog of a playlist.
+pub enum ListMsg {
+    Name(str)
+    About(str)
+    Privacy(model.Privacy)
+    Make
+    /// Filled in with the playlist on screen.
+    Edit
+    /// Of a new one that starts with these.
+    Of(Adding)
+}
+
+/// To the words of a song.
+pub enum WordsMsg {
+    /// Open or close them.
+    Toggle
+    /// Play it and show its words.
+    Sing(model.Track)
+    /// The words go `by` from where they are, `from`, and no further than `most`.
+    By { by: f32, from: f32, most: f32 }
+    To(f32)
+    /// They were left alone since that move.
+    Back(u64)
+    /// Time goes on for the words that follow the song.
+    Sung
+}
+
+/// To the volume and the progress line.
+pub enum BarMsg {
+    Mute
+    VolumeStill(u64)
+    VolumeBy(f32)
+    /// The same by its knob, which is `held` or was let go.
+    VolumeDrag { to: f32, held: bool }
+    SeekBy(i64)
+    SeekTo(f32)
+    /// The progress line is dragged to here, or the drag is called off.
+    SeekHeld(Option<f32>)
+    /// The pointer is over the progress line, at this share of it.
+    SeekNear(Near)
+    /// To this millisecond: a line of the words was pressed.
+    SeekAt(u64)
+}
+
+pub enum Msg {
+    /// A thread rang, or nothing to do: the loop reads the channels after every turn.
+    Nothing
+    Tick
+    Nav(model.Place)
+    Back
+    /// To the page that was gone back from.
+    Forward
+    Retry
+    SearchKey
+    SearchTyped(str)
+    SearchSubmit
+    /// Search for one of what was offered.
+    Suggestion(str)
+    Entry(EntryMsg)
+    /// Play the page's tracks from this row.
+    PlayRow(u64)
+    /// Pick a row: alone, with the others, or all from the last one.
+    PickRow { row: u64, more: bool, range: bool }
+    /// The right button on a button of a row: the row is found by its place.
+    RightAt { x: f32, y: f32 }
+    /// The menu of a row, at the pointer.
+    RowMenu { row: u64, x: f32, y: f32 }
+    PlayPage
+    ShufflePage
+    Dislike(str)
+    /// Play a place, or the songs like something, without going there.
+    PlayPlace(model.Place)
+    ShufflePlace(model.Place)
+    ShuffleLibrary
+    Over(Over)
+    Menu(MenuMsg)
+    List(ListMsg)
+    DeleteList(str)
+    RemoveFrom { playlist: str, track: str }
+    Add { what: Adding, to: Whither }
+    /// Puts a link in the clipboard.
+    Copy(str)
+    Sort(By)
+    /// Every song of the page is picked, or none.
+    PickAll
+    PickNone
+    /// What is picked: played, taken out of the playlist, or moved by so many rows.
+    PlayPicked
+    DropPicked
+    MovePicked(i64)
+    /// Pick the song `by` places from row `row`, or up to it.
+    PickStep { row: u64, by: i64, range: bool }
+    Undo
+    /// The queue beside the page, opened or closed.
+    ShowQueue
+    /// A row of the queue or of the page is dragged to where the pointer is, dropped, or let be.
+    Drag { row: u64, x: f32, y: f32, queue: bool }
+    /// The clock of a drag: near an edge, the list goes on under it.
+    DragOn(u64)
+    Drop
+    DragOff
+    /// The same from the keyboard.
+    MoveRow { row: u64, to: u64, queue: bool }
+    ClearQueue
+    Filter(str)
+    Owned(u64)
+    Tab(u64)
+    /// Show a shelf from this card on.
+    Page { shelf: u64, from: u64 }
+    Settings(SettingsMsg)
+    /// Closes this version and opens the one that is ready.
+    Restart
+    /// The window was closed, and goes to the tray.
+    Hide
+    Tray(desk.TrayOrder)
+    Side(SideMsg)
+    QueueBy(f32)
+    QueueTo(f32)
+    Words(WordsMsg)
+    Toggle
+    Next
+    Previous
+    Bar(BarMsg)
+    Shuffle
+    Repeat
+    Love { track: str, on: bool }
+    LoveAll { tracks: Vec<model.Track>, on: bool }
+    Save { place: model.Place, on: bool }
+    Jump(u64)
+    Remove(u64)
+    ScrollBy(f32)
+    ScrollTo(f32)
+    /// A page of sections, which only the window can measure.
+    SlideBy { by: f32, tall: f32 }
+    /// Nothing has moved what fills the window since move number `n`.
+    Still(u64)
+    Escape
+    Dismiss
+    /// The pointer is on a button with a name to show, and has been since tip number `n`.
+    Hint(Tip)
+    /// The keyboard brought the focus to a button, and it left.
+    Tabbed(ui.Id)
+    TabbedOff(ui.Id)
+    HintDue(u64)
+    /// The wheel over such a button, which stands at `x`, `y`: for what scrolls under it.
+    Roll { by: f32, x: f32, y: f32 }
+    /// How tall a page of sections is.
+    Tall(f32)
+    Beat
+    Bars
+    /// The pointer is on a notice, or it was pressed.
+    NoticeSeen(str)
+    NoticeOpen(str)
+    /// Move something to the other list of the recommendations.
+    Ban { id: str, artist: bool }
+    Account(AccountMsg)
+}

@@ -1,0 +1,43 @@
+/// The volume and the progress line.
+namespace bleedzer
+
+fn State.on_bar(mut s: State, move m: BarMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Mute => {
+            let now = s.playing.volume
+            if now > 0.0 { s.bar.loud = now }
+            s.volume(if now > 0.0 { 0.0 } else { s.bar.loud })
+        }
+        .SeekBy(d) => {
+            let at = std.num.clamp(s.playing.at_ms.to_i64() + d, 0, s.playing.total_ms.to_i64()).to_u64()
+            s.seek(at)
+        }
+        .SeekTo(r) => {
+            s.bar.seek_held = .None
+            s.seek((std.num.clamp(r, 0.0, 1.0) * s.playing.total_ms.to_f32()).to_u64())
+        }
+        .SeekHeld(r) => s.bar.seek_held = r
+        .SeekNear(n) => s.bar.seek_near = n
+        .SeekAt(ms) => { s.words.free = false; s.seek(ms) }
+        .VolumeBy(d) => {
+            s.volume(s.playing.volume + d)
+            s.bar.volume_moving = true
+            s.bar.volume_moves += 1
+            cmds.after(std.time.millis(1200), .Bar(.VolumeStill(s.bar.volume_moves)))
+        }
+        .VolumeStill(n) => if n == s.bar.volume_moves { s.bar.volume_moving = false }
+        .VolumeDrag { to, held } => { s.bar.volume_held = held; s.volume(to) }
+    }
+}
+
+priv fn State.seek(mut s: State, ms: u64) {
+    if s.playing.track.is_none() { return }
+    s.playing.at_ms = ms
+    s.just_heard()
+    s.out.push(.Deck(.Seek { ms }))
+}
+
+priv fn State.volume(mut s: State, v: f32) {
+    s.playing.volume = std.num.clamp(v, 0.0, 1.0)
+    s.out.push(.Deck(.Volume(s.playing.volume)))
+}

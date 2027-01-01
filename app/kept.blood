@@ -1,0 +1,42 @@
+/// What of this run is kept for the next one.
+namespace bleedzer
+
+/// The pages to keep; `.None` leaves those there are.
+pub fn State.saved_pages(s: State) -> Option<store.SavedPages> {
+    let .Some(account) = s.lib.account else { return .None }
+    if s.entry.waking { return .None }
+    let pages = [p.clone() for p in s.nav.recent if store.kept_page(p.place)]
+    if s.nav.page is .Some(p) { if store.kept_page(p.place) { pages.push(p.clone()) } }
+    for p in mut pages {
+        for t in mut p.tracks { t.loved = s.loved(t) }
+        for sh in mut p.shelves { for t in mut sh.tracks { t.loved = s.loved(t) } }
+    }
+    .Some(store.SavedPages { account: account.clone(), pages })
+}
+
+/// Logs that `what` could not be saved, once until it works again. Only for the window's thread, like the log.
+pub fn State.log_saved(mut s: State, what: str, saved: bool) needs { std.sys.Env, std.sys.Fs } {
+    if store.fails_anew(mut s.failing, what, saved) { let _ = store.log(s.now, "$what could not be saved") }
+}
+
+/// Once the window is closed: keeps the hearts that nothing in `window` or `library` answers to, and logs what the player still `told`.
+pub fn State.keep_unsent(mut s: State, window: std.sync.Channel<deezer.News>, library: std.sync.Channel<deezer.News>, told: std.sync.Channel<player.Told>) needs { std.sys.Env, std.sys.Fs } {
+    while true {
+        let n: deezer.News = if window.try_recv() is .Ok(x) { x } else if library.try_recv() is .Ok(x) { x } else { break }
+        match n { .LoveSent { track, .. } | .Loved { track, .. } => s.love_answered(track), _ => {} }
+    }
+    while told.try_recv() is .Ok(t) { if trouble_told(t) is .Some(x) { let _ = store.log(s.now, x) } }
+    s.log_saved("the favorites", store.save_hearts(s.unsent))
+}
+
+/// What of the hearts is on disk, so that it is not written for every answer.
+@derive(Copy)
+pub struct HeartsKept { pub given: u64 = 0, pub left: u64 = 0 }
+
+/// While the app runs, in case it does not get to close: with every new heart, once none is left, and now and then between.
+pub fn State.keep_hearts(mut s: State, mut kept: HeartsKept) needs { std.sys.Env, std.sys.Fs } {
+    let left = s.unsent.hearts.len()
+    if s.hearts_given == kept.given && (left == kept.left || (left > 0 && left + 20 > kept.left)) { return }
+    kept = HeartsKept { given: s.hearts_given, left }
+    s.log_saved("the favorites", store.save_hearts(s.unsent))
+}

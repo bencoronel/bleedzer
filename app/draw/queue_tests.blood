@@ -68,11 +68,11 @@ test "the right button asks for the menu of its song, also over the button of th
         let (w, sh) = queue_opened(mut s)
         let .Some(r) = w.rect_of(queue_upcoming().index(row + 1)) else { assert false; return }
         queue_click(mut s, mut w, mut sh, ui.Rect.new(r.x + dx - 60.0, r.y, r.w, r.h), .Right, 1, 1000)
-        assert s.over is .Queued { row: 4, .. }
+        assert s.over is .Menu { of: .Queued(4), .. }
     }
     let s = scene("queue")
     bleedzer.on(mut s, .RightAt { x: 1100.0, y: bleedzer.QUEUE_HEAD + bleedzer.QUEUE_SECTION + 5.0 }, mut ui.Cmds.new())
-    assert s.over is .Queued { row: 2, .. }
+    assert s.over is .Menu { of: .Queued(2), .. }
 }
 
 test "Enter plays the focused song of the queue and Delete takes it out, which can be undone" {
@@ -84,20 +84,20 @@ test "Enter plays the focused song of the queue and Delete takes it out, which c
     let n = s.queue.len()
     press(mut s, .Delete, ui.Mods {}, .Some(bleedzer.grip_id(4)))
     assert s.out.any({ o => o is .Deck(.Drop { row: 4 }) })
-    assert s.undo is .Some(.Queue { tracks, at }) && tracks.len() == n && at == 2
-    assert s.undo_told && !s.toast.is_empty()
+    assert s.nav.undo is .Some(.Queue { tracks, at }) && tracks.len() == n && at == 2
+    assert s.nav.undo_told && !s.toast.is_empty()
 }
 
 test "clearing the queue can be undone, and nothing goes before the song that plays" {
     let s = scene("queue")
     let n = s.queue.len()
     bleedzer.on(mut s, .ClearQueue, mut ui.Cmds.new())
-    assert s.undo is .Some(.Queue { tracks, at }) && tracks.len() == n && at == 2
+    assert s.nav.undo is .Some(.Queue { tracks, at }) && tracks.len() == n && at == 2
     answer_all(mut s)
     assert s.queue.len() == 1
     let s = scene("queue")
     bleedzer.on(mut s, .Drag { row: 6, x: 1100.0, y: 0.0, queue: true }, mut ui.Cmds.new())
-    assert s.drop_at(s.drag ?? bleedzer.Drag { row: 0, x: 0.0, y: 0.0 }) == 3
+    assert s.drop_at(s.nav.drag ?? bleedzer.Drag { row: 0, x: 0.0, y: 0.0 }) == 3
     bleedzer.on(mut s, .DragOff, mut ui.Cmds.new())
     bleedzer.on(mut s, .MoveRow { row: 4, to: 2, queue: true }, mut ui.Cmds.new())
     assert s.out.is_empty()
@@ -111,22 +111,47 @@ test "a dragged song that starts playing leaves the list without a fuss" {
     assert w.rect_of(queue_upcoming().index(7)).is_some()
 }
 
-test "the lyrics open over the whole window and closing them leaves the queue as it was" {
+test "the lyrics open beside the queue and closing them leaves it as it was" {
     for open in [false, true] {
         let s = scene("home")
-        s.queue_open = open
+        s.set.queue_open = open
         let (w, sh) = queue_opened(mut s)
         queue_tap(mut s, mut w, mut sh, ui.key("root").child("all").child("bar").child("tools").child("lyrics"))
-        assert s.panel == .Words
+        assert s.words.open
         answer_all(mut s)
         w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
-        let full = ui.key("root").child("all").child("full")
+        let full = ui.key("root").child("all").child("top").child("full")
         let .Some(all) = w.rect_of(full) else { assert false; return }
-        assert all.w == 1280.0 && all.h == 820.0 - bleedzer.BAR_H
+        assert all.w == 1280.0 - s.queue_w() && all.h == 820.0 - bleedzer.BAR_H
         let .Some(shut) = w.rect_of(full.child("head").child("close")) else { assert false; return }
         assert shut.x == 30.0 && shut.y == 18.0
         queue_tap(mut s, mut w, mut sh, full.child("head").child("close"))
-        assert s.panel == .Closed && s.queue_open == open
+        assert !s.words.open && s.set.queue_open == open
+    }
+}
+
+test "the queue opens and works beside the lyrics, whatever the width" {
+    for wide in [800.0f32, 960.0, 1100.0, 1280.0] {
+        let s = scene("words")
+        s.width = wide
+        let w = ui.Scene.open<bleedzer.Msg>(1024, wide, 820.0)
+        let sh = ui.FakeShell {}
+        for open in [true, false, true] {
+            bleedzer.on(mut s, .ShowQueue, mut ui.Cmds.new())
+            assert s.words.open && s.set.queue_open == open
+        }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+        let top = ui.key("root").child("all").child("top")
+        let (.Some(words), .Some(queue)) = (w.rect_of(top.child("full").child("body").child("words")), w.rect_of(top.child("queue"))) else { assert false; return }
+        assert words.x >= 0.0 && words.w >= 300.0 && words.x + words.w <= queue.x
+        assert queue.x + queue.w == wide
+        // Its menu and its wheel, which the words leave alone.
+        let y = bleedzer.QUEUE_TOP + 5.0
+        bleedzer.on(mut s, .Roll { by: 60.0, x: wide - 100.0, y }, mut ui.Cmds.new())
+        assert s.queue_scroll == std.num.min(60.0, s.queue_view().1)
+        bleedzer.on(mut s, .RightAt { x: wide - 100.0, y }, mut ui.Cmds.new())
+        assert s.over is .Menu { of: .Queued(_), .. }
     }
 }

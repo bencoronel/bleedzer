@@ -1,0 +1,151 @@
+/// Over the whole window, the words of what plays: all of them, and the page follows the song.
+namespace bleedzer
+
+priv const RING: f32 = 88.0
+/// A shorter wait for the first line has no ring.
+priv const WAIT_MS: u64 = 3000
+/// From the edges of the window, and between the song and its words.
+priv const SIDES: f32 = 64.0
+/// The words fade away this close to the top and the bottom.
+priv const FADE: f32 = 130.0
+/// The page on its way to the next line: slower than after the wheel.
+priv const GLIDE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.6, bounce: 0.0 }, exit: motion.Spring { duration: 0.6, bounce: 0.0 } }
+/// The lines around the sung one: as faint as large words can be on the lightest `tint_of` (contrast 3).
+pub const UNSUNG: f32 = 0.35
+
+priv fn darker(c: ui.Color, k: f32) -> ui.Color { ui.Color { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a } }
+priv fn faint(c: ui.Color, a: f32) -> ui.Color { ui.Color { r: c.r, g: c.g, b: c.b, a } }
+
+pub fn full_screen(s: State, mut v: ui.View<Msg>) {
+    // The words are white on a dark colour in any theme.
+    let tint = if s.playing.track is .Some(t) { s.tints.lookup(t.cover) ?? black() } else { black() }
+    let look = look_of(s.set.tone, false, s.look.lang)
+    let st = v.style(ui.Style { bg: .Some(tint), gradient: .Some(ui.Gradient { from: tint, to: darker(tint, 0.25), vertical: true }), clip_children: true, fade_enter: true, enter_dy: 24.0 })
+    v.stack("full", ui.Box { h: .Fill, style: st }) { mut v =>
+        let tall = s.height - BAR_H
+        let wide = s.width - s.queue_w()
+        // With the queue in a small window there is room for the words alone: the song is in the bar.
+        let alone = wide < 700.0
+        let side = std.num.clamp(std.num.min(wide * 0.28, tall - 250.0), 150.0, 420.0)
+        let room = std.num.min(if alone { wide - SIDES * 2.0 } else { wide - side - SIDES * 3.0 }, 820.0)
+        v.row("body", ui.Box { h: .Fill, gap: SIDES, align: .Center, justify: .Center }) { mut v =>
+            if !alone { song_side(s, mut v, side) }
+            v.stack("words", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: tall } }) { mut v => words_of(s, mut v, look, room, tall) }
+        }
+        v.row("head", ui.Box { h: .Fixed { pt: 62.0 }, pad: ui.Insets { left: 30.0, top: 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            icon_box(mut v, look, "close", look.tr("Close lyrics"), .Close, 44.0, 22.0, look.ink, .Words(.Toggle))
+            hint(mut v, "close", look.tr("Close lyrics"))
+        }
+    }
+}
+
+/// Its cover, its name and who plays it.
+priv fn song_side(s: State, mut v: ui.View<Msg>, side: f32) {
+    v.col("song", ui.Box { w: .Fixed { pt: side }, gap: 4.0 }) { mut v =>
+        let .Some(t) = s.playing.track else { return }
+        cover(s, mut v, "cover", t.cover, HERO, side, 16.0)
+        v.spacer("air", .Fill, .Fixed { pt: 16.0 })
+        one_in(mut v, "t", t.title, white(), 24.0, BLACK)
+        by_line(mut v, look_of(s.set.tone, false, s.look.lang), "by", t, faint(white(), 0.75), 15.0, side)
+    }
+}
+
+/// `text` in lines no wider than `room`. Here and not by the host: how tall each one is says where the rest go.
+priv fn wrapped(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> Vec<str> {
+    if v.measure_text(text, font) <= room { return [text.clone()] }
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+        if v.measure_text(longer, font) <= room { line = longer; continue }
+        if !line.is_empty() { out.push(line) }
+        line = word.clone()
+        if v.measure_text(word, font) <= room { continue }
+        // Some languages write without spaces.
+        line = ""
+        for c in word.chars() {
+            let more = line.clone()
+            more.push_char(std.text.Char(c))
+            if !line.is_empty() && v.measure_text(more, font) > room { out.push(line); line = ""; line.push_char(std.text.Char(c)) } else { line = more }
+        }
+    }
+    if !line.is_empty() { out.push(line) }
+    out
+}
+
+/// A microphone in a ring that fills up until the first line.
+priv fn countdown(mut v: ui.View<Msg>, look: Look, waited: f32) {
+    v.stack("intro", ui.Box { w: .Fixed { pt: RING }, h: .Fixed { pt: RING } }) { mut v =>
+        v.canvas_static("ring", ui.Size { w: RING, h: RING }) { mut c =>
+            let middle = ui.canvas.Pt.new(RING / 2.0, RING / 2.0)
+            c.arc(middle, RING / 2.0 - 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 4.0, ink: faint(white(), 0.2) })
+            // From the top, clockwise.
+            c.arc(middle, RING / 2.0 - 2.0, -1.5708, -1.5708 + 6.2832 * std.num.clamp(waited, 0.0, 1.0), ui.canvas.StrokeStyle { width: 4.0, ink: look.ink })
+        }
+        v.row("mic", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => draw_icon(mut v, "i", .Mic, 24.0, look.ink) }
+    }
+}
+
+priv fn words_of(s: State, mut v: ui.View<Msg>, look: Look, room: f32, view: f32) {
+    let why = if s.playing.track.is_none() { "Play a song to see its lyrics." } else if s.words.failed { "The lyrics could not be loaded." } else if s.words.lyrics is .Some(.Missing) { "No lyrics here." } else if s.words.lyrics.is_none() { "Loading lyrics…" } else { "" }
+    if !why.is_empty() {
+        v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => title(mut v, look, "t", look.tr(why), 20.0) }
+        return
+    }
+    let timed: Vec<model.Verse> = []
+    let texts: Vec<str> = []
+    match s.words.lyrics {
+        .Some(.Timed(all)) => { for i in intro(all, 0).0..all.len() { timed.push(all[i].clone()); texts.push(if all[i].words.is_empty() { "♪" } else { all[i].words.clone() }) } }
+        .Some(.Plain(all)) => { for l in all.split("\n") { texts.push(l.clone()) } }
+        _ => {}
+    }
+    let sung = !timed.is_empty()
+    let now = s.sung_ms()
+    let size = if sung { std.num.clamp(room * 0.056, 24.0, 40.0) } else { 22.0 }
+    let font = ui.Font.sized(size, BLACK)
+    let (pitch, gap) = ((size * 1.25).round(), if sung { (size * 0.75).round() } else { 8.0 })
+    // Row 0 is the ring, or nothing. They start at the top, and with times there is half a page under the last one, so that once in the middle the sung line stays there.
+    let under = if sung { view / 2.0 } else { WORDS_TOP }
+    let ring = sung && timed[0].ms >= WAIT_MS
+    let lines: Vec<Vec<str>> = [[]]
+    let tops: Vec<f32> = [WORDS_TOP]
+    let at = WORDS_TOP + (if ring { RING + gap } else { 0.0 })
+    for t in texts {
+        let parts = wrapped(mut v, t, font, room - 24.0)
+        tops.push(at)
+        at += pitch * parts.len().to_f32() + gap
+        lines.push(move parts)
+    }
+    // Where the last one ends.
+    tops.push(at)
+    let most = std.num.max(at - gap + under - view, 0.0)
+    let here: u64 = if sung && now >= timed[0].ms { verse_at(timed, now) + 1 } else { 0 }
+    let follows = sung && !s.words.free
+    let to = std.num.clamp(if follows { (tops[here] + std.num.max(tops[here + 1] - gap, tops[here]) - view) / 2.0 } else { s.words.scroll }, 0.0, most)
+    // Of its own for each song, so that a new one starts in its place.
+    let y = v.spring("y ${s.words.of}", to, if follows { GLIDE } else { motion.LEAD })
+    let n = lines.len()
+    let (first, end): (u64, u64) = (0, n)
+    while first + 1 < n && tops[first + 1] <= y { first += 1 }
+    end = first + 1
+    while end < n && tops[end] < y + view { end += 1 }
+    v.list("lines", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, ui.ListAt { first, end, anchor: first, top: tops[first] - y, sticky: .None, count: n }) { mut v =>
+        for i in first..end {
+            let lit = if sung { UNSUNG + (1.0 - UNSUNG) * std.num.clamp(v.spring("lit $i ${s.words.of}", if i == here { 1.0 } else { 0.0 }, motion.SETTLE), 0.0, 1.0) } else { 1.0 }
+            let middle = (tops[i] + tops[i + 1] - gap) / 2.0 - y
+            // Nothing fades at the top until something has gone over it.
+            let near = std.num.clamp(std.num.min(middle / std.num.clamp(y, 1.0, FADE), (view - middle) / FADE), 0.0, 1.0)
+            // A preview is cut from somewhere in the song, so its times do not fit.
+            let leads = sung && i > 0 && !s.playing.preview
+            let st = v.style(ui.Style { opacity: lit * near, hover_opacity: if leads { .Some(std.num.max(lit, 0.7) * near) } else { .None } })
+            v.col_ix(i, ui.Box { h: .Fixed { pt: tops[i + 1] - tops[i] }, align: .Center, style: st }) { mut v =>
+                if leads { v.on_click(.Bar(.SeekAt(timed[i - 1].ms))) }
+                if i == 0 { if ring { countdown(mut v, look, now.to_f32() / timed[0].ms.to_f32()) }; return }
+                let words = v.style(ui.Style { color: .Some(look.ink), font: ui.Font.aligned(size, BLACK, .Center) })
+                for k in 0..lines[i].len() { v.text_box("t$k", lines[i][k], .Fill, .Fixed { pt: pitch }, words) }
+            }
+        }
+    }
+    v.on_input { move ev => if ev.kind is .Wheel { dy, .. } { .Send(.Words(.By { by: dy, from: to, most })) } else { .Pass } }
+    v.row("side", ui.Box { h: .Fill, justify: .End }) { mut v => moving_bar(s, mut v, view, most, to) { r => .Words(.To(r)) } }
+}

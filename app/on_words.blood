@@ -1,0 +1,71 @@
+/// The words of the song: opening them, scrolling them, and following the song.
+namespace bleedzer
+
+fn State.on_words(mut s: State, move m: WordsMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Toggle => {
+            s.shut_suggestions()
+            s.words.open = !s.words.open
+            // The row was of the list that was open.
+            s.nav.drag = .None
+            s.words.free = false
+            // Another try.
+            if s.words.failed { s.words.of = "" }
+            s.ask_words()
+        }
+        .Sing(t) => {
+            s.over = .Nothing
+            s.sing(t)
+            s.words.open = true
+            s.ask_words()
+        }
+        .By { by, from, most } => { s.words.most = most; s.take_words(from + by, mut cmds) }
+        .To(r) => s.take_words(r * s.words.most, mut cmds)
+        .Back(n) => if n == s.words.moves { s.words.free = false }
+        .Sung => {
+            // The player says it each second: after two without a word, something holds it.
+            if s.playing.on && !s.playing.loading { s.words.since_ms = std.num.min((std.perf.now_ns() - s.words.heard_ns) / 1_000_000, 2000) }
+        }
+    }
+}
+
+/// The words stay where the person takes them, until they are left alone for a while.
+priv fn State.take_words(mut s: State, y: f32, mut cmds: ui.Cmds<Msg>) {
+    s.words.scroll = std.num.clamp(y, 0.0, s.words.most)
+    s.words.free = true
+    s.words.moves += 1
+    cmds.after(std.time.millis(4000), .Words(.Back(s.words.moves)))
+    s.stir(mut cmds)
+}
+
+/// From the page it is on when it is on one, so that the rest follows.
+priv fn State.sing(mut s: State, t: model.Track) {
+    if s.playing.track is .Some(now) { if now.id == t.id { return } }
+    if s.set.queue_open {
+        for i in 0..s.queue.len() { if s.queue[i].id == t.id { s.out.push(.Deck(.Jump { row: i })); return } }
+    }
+    if s.nav.page is .Some(p) {
+        for i in 0..p.tracks.len() { if p.tracks[i].id == t.id { s.play(i); return } }
+    }
+    s.out.push(.Deck(.Play { tracks: [t.clone()], at: 0, from: .None, total: 1 }))
+}
+
+fn State.just_heard(mut s: State) {
+    s.words.heard_ns = std.perf.now_ns()
+    s.words.since_ms = 0
+}
+
+/// For the page of the words, and to know whether there are any: then only once it sounds, or going through the queue would ask for each.
+fn State.ask_words(mut s: State) {
+    if !s.words.open && s.playing.loading { return }
+    let .Some(t) = s.playing.track else { return }
+    if t.id == s.words.of { return }
+    s.words.of = t.id.clone()
+    s.words.failed = false
+    s.words.free = false
+    // An episode has none, and its number may be a song's.
+    if !t.is_song() { s.words.lyrics = .Some(.Missing); return }
+    s.words.lyrics = .None
+    s.words.scroll = 0.0
+    s.out.push(.Ask(.Words(t.id.clone())))
+}

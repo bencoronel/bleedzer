@@ -24,7 +24,8 @@ priv fn porter_said(mut out: Vec<PorterOut>) -> Vec<str> {
             .Visit(url) => v.push("visit $url"),
             .Window(n) => match n {
                 .SignedIn(_) => v.push("window signed in"),
-                .SignedOut { .. } => v.push("window signed out"),
+                .SignedOut => v.push("window signed out"),
+                .Expired { .. } => v.push("window expired"),
                 .Failed { .. } => v.push("window failed"),
                 _ => v.push("window news"),
             },
@@ -66,6 +67,16 @@ test "the browser's arl reaches both threads and is kept only once Deezer accept
     assert porter_said(mut out) == []
 }
 
+test "a pasted arl reaches both threads once, and the browser is no longer waited for" {
+    let p = Porter {}
+    let _ = begin(mut p, 0)
+    let _ = took(mut p, true)
+    let out: Vec<PorterOut> = []
+    p.asked(.SignIn("pasted"), 1000, mut out)
+    assert porter_said(mut out) == ["library sign in pasted", "player sign in pasted", "back"]
+    assert link_in(mut p, "deezer://autolog/late") == []
+}
+
 test "a sign-in that cannot be taken tells the window, and leaving gives the link back" {
     let p = Porter {}
     let _ = begin(mut p, 0)
@@ -83,8 +94,8 @@ test "a keyring's arl signs in, and one Deezer refuses is forgotten" {
     let out: Vec<PorterOut> = []
     p.remembered("kept", mut out)
     assert porter_said(mut out) == ["library sign in kept", "player sign in kept"]
-    p.heard(.SignedOut { why: "expired" }, mut out)
-    assert porter_said(mut out) == ["forget", "window signed out"]
+    p.heard(.Expired { why: "expired" }, mut out)
+    assert porter_said(mut out) == ["forget", "window expired"]
 }
 
 test "a new arl Deezer refuses leaves the kept one alone, and an accepted one replaces it" {
@@ -94,24 +105,24 @@ test "a new arl Deezer refuses leaves the kept one alone, and an accepted one re
     p.heard(.SignedIn(model.Account { id: "1", name: "Ana" }), mut out)
     let _ = porter_said(mut out)
     p.asked(.SignIn("wrong"), 1000, mut out)
-    p.heard(.SignedOut { why: "not valid" }, mut out)
-    assert porter_said(mut out) == ["library sign in wrong", "window signed out"]
+    p.heard(.Expired { why: "not valid" }, mut out)
+    assert porter_said(mut out) == ["library sign in wrong", "player sign in wrong", "window expired"]
     p.asked(.SignIn("new"), 2000, mut out)
     p.heard(.SignedIn(model.Account { id: "1", name: "Ana" }), mut out)
-    assert porter_said(mut out) == ["library sign in new", "save new", "window signed in"]
+    assert porter_said(mut out) == ["library sign in new", "player sign in new", "save new", "window signed in"]
 }
 
 test "without network the kept arl stays and the new one waits for another go" {
     let p = Porter {}
     let out: Vec<PorterOut> = []
     p.remembered("kept", mut out)
-    p.heard(.Offline("no network"), mut out)
+    p.heard(.Offline { why: "no network" }, mut out)
     assert porter_said(mut out) == ["library sign in kept", "player sign in kept", "window news"]
     p.asked(.SignIn("new"), 1000, mut out)
-    p.heard(.Offline("no network"), mut out)
+    p.heard(.Offline { why: "no network" }, mut out)
     p.asked(.SignInAgain, 2000, mut out)
     p.heard(.SignedIn(model.Account { id: "1", name: "Ana" }), mut out)
-    assert porter_said(mut out) == ["library sign in new", "window news", "library sign in again", "save new", "window signed in"]
+    assert porter_said(mut out) == ["library sign in new", "player sign in new", "window news", "library sign in again", "save new", "window signed in"]
 }
 
 test "only Deezer's own pages are opened in the browser" {

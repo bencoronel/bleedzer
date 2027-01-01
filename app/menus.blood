@@ -1,0 +1,252 @@
+/// What a menu contains and how one moves in it; `draw/over.blood` draws it.
+namespace bleedzer
+
+priv const MI_H: f32 = 34.0
+priv const GAP_H: f32 = 13.0
+priv const MENU_PAD: f32 = 6.0
+
+/// The key that does what a line does.
+@derive(Copy, Eq)
+pub enum Shortcut { Enter, Delete }
+
+pub fn Shortcut.name(k: Shortcut, look: Look) -> str {
+    match k { .Enter => look.tr("Enter"), .Delete => look.tr("Del") }
+}
+
+/// A line of a menu: what it says and does, or, with `gap`, what parts two groups.
+/// `keys`: the shortcut that does the same. `more`: it does nothing but open, beside it, the playlists these songs go to.
+pub struct Line { pub key: str, pub label: str = "", pub icon: Icon = .Plus, pub msg: Msg = .Nothing, pub keys: Option<Shortcut> = .None, pub off: bool = false, pub danger: bool = false, pub gap: bool = false, pub more: Option<Adding> = .None }
+
+priv fn line(move key: str, move label: str, icon: Icon, move msg: Msg) -> Line { Line { key, label, icon, msg } }
+
+/// Parts the group that comes from the one before, when both have lines.
+priv fn part_here(mut out: Vec<Line>) {
+    if !out.is_empty() && !out[out.len() - 1].gap { out.push(Line { key: "g${out.len()}", gap: true }) }
+}
+
+priv fn trimmed(move lines: Vec<Line>) -> Vec<Line> {
+    if lines.is_empty() || !lines[lines.len() - 1].gap { return lines }
+    [lines[i].clone() for i in 0..lines.len() - 1]
+}
+
+/// The lines of the menu that floats; none when what floats is no menu.
+pub fn menu_lines(s: State) -> Vec<Line> {
+    let .Menu { of, .. } = s.over else { return [] }
+    let out: Vec<Line> = match of {
+        .Song(track) => song_lines(s, track)
+        .AddTo(what) => add_lines(s, what)
+        .Picked => picked_lines(s)
+        .Queued(row) => queued_lines(s, row)
+        .Card(card) => card_lines(s, card)
+        .Page => if page_card(s) is .Some(c) { card_lines(s, c) } else { [] }
+        .List { id, name, mine } => {
+            let card = model.Card { place: .Playlist(id.clone()), title: name.clone(), mine }
+            for p in s.lib.mine { if p.id == id { card.cover = p.cover.clone() } }
+            card_lines(s, card)
+        }
+        .Pin(place) => {
+            let card = model.Card { place: place.clone(), title: "" }
+            for c in s.quick_rows() { if c.place == place { card = c.clone() } }
+            card_lines(s, card)
+        }
+    }
+    trimmed(out)
+}
+
+/// The highlighted line is one with a menu beside it.
+pub fn opens_more(s: State) -> bool {
+    let .Some(i) = s.menu.at else { return false }
+    let lines = menu_lines(s)
+    i < lines.len() && lines[i].more.is_some()
+}
+
+/// The lines of the menu beside the highlighted one.
+pub fn sub_lines(s: State) -> Vec<Line> {
+    let .Some(i) = s.menu.at else { return [] }
+    let lines = menu_lines(s)
+    if i >= lines.len() { return [] }
+    match lines[i].more { .Some(what) => add_lines(s, what), .None => [] }
+}
+
+/// The line `d` further on than `at`, round the ends, past the ones that do nothing.
+pub fn step_line(lines: Vec<Line>, at: Option<u64>, d: i64) -> Option<u64> {
+    let can = [i for i in 0..lines.len() if !lines[i].gap && !lines[i].off]
+    if can.is_empty() { return .None }
+    let n = can.len()
+    let here: Option<u64> = .None
+    if at is .Some(a) { for k in 0..n { if can[k] == a { here = .Some(k) } } }
+    let next = match here { .Some(k) => (if d > 0 { k + 1 } else { k + n - 1 }) % n, .None => if d > 0 { 0 } else { n - 1 } }
+    .Some(can[next])
+}
+
+priv fn line_h(l: Line) -> f32 { if l.gap { GAP_H } else { MI_H } }
+
+pub fn lines_h(lines: Vec<Line>) -> f32 {
+    let h: f32 = 0.0
+    for l in lines { h += line_h(l) }
+    h
+}
+
+/// As tall as the lines of a menu can be in this window.
+pub fn menu_room(s: State) -> f32 { std.num.max(s.height - 16.0 - MENU_PAD * 2.0, MI_H) }
+
+/// How far a menu is scrolled so that line `at` shows.
+pub fn in_view(s: State, lines: Vec<Line>, at: Option<u64>, scroll: f32) -> f32 {
+    let .Some(i) = at else { return scroll }
+    let top: f32 = 0.0
+    for k in 0..std.num.min(i, lines.len()) { top += line_h(lines[k]) }
+    std.num.clamp(scroll, std.num.max(top + MI_H - menu_room(s), 0.0), top)
+}
+
+/// What can be done with songs that may go to a playlist: whether the person likes them, and which one.
+priv fn keeping(s: State, mut out: Vec<Line>, tracks: Vec<model.Track>, what: Adding) {
+    if s.lib.account.is_none() || tracks.is_empty() { return }
+    let all = !tracks.any({ t => !s.loved(t) })
+    let label = s.look.tr(if all { "Remove from my favorites" } else { "Add to my favorites" })
+    let msg: Msg = if tracks.len() == 1 { .Love { track: tracks[0].id.clone(), on: !all } } else { .LoveAll { tracks: tracks.clone(), on: !all } }
+    out.push(line("love", label, if all { .HeartFull } else { .Heart }, msg))
+    out.push(Line { key: "add", label: s.look.tr("Add to playlist"), icon: .Plus, more: .Some(what.clone()) })
+}
+
+/// The way to each artist, by name when there are several.
+priv fn artist_lines(s: State, mut out: Vec<Line>, by: Vec<model.Artist>) {
+    let known = [a.clone() for a in by if !a.id.is_empty()]
+    for i in 0..known.len() {
+        let label = if known.len() == 1 { s.look.tr("Go to artist") } else { s.look.fill("Go to {}", [known[i].name.clone()]) }
+        out.push(line(if i == 0 { "artist" } else { "artist$i" }, label, .Artist, .Nav(.Artist(known[i].id.clone()))))
+    }
+}
+
+/// Where a song leads.
+priv fn leads(s: State, mut out: Vec<Line>, t: model.Track) {
+    artist_lines(s, mut out, t.artists)
+    if !t.album_id.is_empty() { out.push(line("album", s.look.tr("Go to album"), .Album, .Nav(.Album(t.album_id.clone())))) }
+    let link = deezer.song_link(t.id)
+    if !link.is_empty() { out.push(line("link", s.look.tr("Copy link"), .Link, .Copy(link))) }
+}
+
+priv fn song_lines(s: State, t: model.Track) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let off = !t.playable
+    if s.nav.page is .Some(p) {
+        for i in 0..p.tracks.len() {
+            if p.tracks[i].id == t.id { out.push(Line { keys: .Some(.Enter), off, ..line("play", s.look.tr("Play"), .Play, .PlayRow(i)) }); break }
+        }
+    }
+    out.push(Line { off, ..line("next", s.look.tr("Play right after this"), .Then, .Add { what: .Song(t.clone()), to: .Next }) })
+    out.push(Line { off, ..line("queue", s.look.tr("Add to queue"), .Queue, .Add { what: .Song(t.clone()), to: .Last }) })
+    if !t.is_song() { return out }
+    part_here(mut out)
+    out.push(line("mix", s.look.tr("Start the song mix"), .Flow, .PlayPlace(.Mix(.Song(t.id.clone())))))
+    out.push(line("sing", s.look.tr("Play with lyrics"), .Mic, .Words(.Sing(t.clone()))))
+    part_here(mut out)
+    keeping(s, mut out, [t.clone()], .Song(t.clone()))
+    part_here(mut out)
+    leads(s, mut out, t)
+    let own = s.removable(t)
+    if s.lib.account.is_some() && own.is_none() {
+        part_here(mut out)
+        out.push(line("dislike", s.look.tr("Not interested"), .Close, .Dislike(t.id.clone())))
+    }
+    if own is .Some(list) {
+        part_here(mut out)
+        out.push(Line { keys: .Some(.Delete), danger: true, ..line("drop", s.look.tr("Remove from this playlist"), .Trash, .RemoveFrom { playlist: list.clone(), track: t.id.clone() }) })
+    }
+    out
+}
+
+priv fn picked_lines(s: State) -> Vec<Line> {
+    let tracks = s.picked_tracks()
+    let out: Vec<Line> = []
+    if tracks.is_empty() { return out }
+    out.push(Line { keys: .Some(.Enter), ..line("play", s.look.fill("Play {} songs", ["${tracks.len()}"]), .Play, .PlayPicked) })
+    out.push(line("next", s.look.tr("Play right after this"), .Then, .Add { what: .Songs(tracks.clone()), to: .Next }))
+    out.push(line("queue", s.look.tr("Add to queue"), .Queue, .Add { what: .Songs(tracks.clone()), to: .Last }))
+    part_here(mut out)
+    // Episodes take no heart and go into no playlist.
+    let songs = [t.clone() for t in tracks if t.is_song()]
+    keeping(s, mut out, songs, .Songs(songs.clone()))
+    if s.removable(tracks[0]).is_some() {
+        part_here(mut out)
+        out.push(Line { keys: .Some(.Delete), danger: true, ..line("drop", s.look.tr("Remove from this playlist"), .Trash, .DropPicked) })
+    }
+    out
+}
+
+priv fn queued_lines(s: State, row: u64) -> Vec<Line> {
+    let out: Vec<Line> = []
+    if row >= s.queue.len() { return out }
+    let t = s.queue[row].clone()
+    out.push(Line { keys: .Some(.Enter), off: !t.playable, ..line("play", s.look.tr("Play now"), .Play, .Jump(row)) })
+    if row > s.queue_at + 1 { out.push(line("next", s.look.tr("Play right after this"), .Then, .MoveRow { row, to: s.queue_at + 1, queue: true })) }
+    if row != s.queue_at { out.push(Line { keys: .Some(.Delete), ..line("remove", s.look.tr("Remove from queue"), .Close, .Remove(row)) }) }
+    if !t.is_song() { return out }
+    part_here(mut out)
+    keeping(s, mut out, [t.clone()], .Song(t.clone()))
+    part_here(mut out)
+    leads(s, mut out, t)
+    out
+}
+
+/// The page as a card of itself.
+priv fn page_card(s: State) -> Option<model.Card> {
+    let .Some(p) = s.nav.page else { return .None }
+    .Some(model.Card { place: p.place.clone(), title: p.title.clone(), cover: p.cover.clone(), round: p.place is .Artist(_), mine: p.mine })
+}
+
+/// An album, artist, playlist, podcast or page, wherever it is shown. What needs its songs is only there while it is the page.
+priv fn card_lines(s: State, c: model.Card) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let shown: Option<model.Page> = if s.nav.page is .Some(p) { if p.place == c.place { .Some(p.clone()) } else { .None } } else { .None }
+    let songs = if shown is .Some(p) { !p.tracks.is_empty() } else { false }
+        let on = s.flowing(c.place) && s.playing.on
+    let play = s.look.tr(if on { "Pause" } else if c.place is .Artist(_) { "Play mix" } else { "Play" })
+    if songs && !(c.place is .Artist(_)) && !s.flowing(c.place) { out.push(line("play", play, .Play, .PlayPage)) }
+    else if sound_of(c.place).is_some() { out.push(line("play", play, if on { .Pause } else { .Play }, .PlayPlace(c.place.clone()))) }
+    if c.place is .Album(_) || c.place is .Playlist(_) || c.place == .Loved {
+        out.push(line("shuffle", s.look.tr("Shuffle play"), .Shuffle, if songs { .ShufflePage } else { .ShufflePlace(c.place.clone()) }))
+    }
+    if songs {
+        out.push(line("next", s.look.tr("Play right after this"), .Then, .Add { what: .Page, to: .Next }))
+        out.push(line("queue", s.look.tr("Add to queue"), .Queue, .Add { what: .Page, to: .Last }))
+    }
+    let own: Option<str> = if c.place is .Playlist(id) { if c.mine || s.is_mine(id) { .Some(id.clone()) } else { .None } } else { .None }
+    if s.lib.account.is_some() {
+        part_here(mut out)
+        if c.place.followed() || c.place is .Album(_) || (c.place is .Playlist(_) && own.is_none()) {
+            let kept = if shown is .Some(p) { p.saved } else { s.lib.kept.contains(c.place) || (if c.place is .Playlist(id) { s.lib.mine.any({ p => p.id == id }) } else { false }) }
+            out.push(line("keep", s.look.keep_word(c.place, kept), if kept { .HeartFull } else { .Heart }, .Save { place: c.place.clone(), on: !kept }))
+        }
+        if songs && !(c.place is .Show(_)) { out.push(Line { key: "add", label: s.look.tr("Add to playlist"), icon: .Plus, more: .Some(.Page) }) }
+        if c.place is .Album(_) || c.place is .Artist(_) || c.place is .Playlist(_) || c.place is .Show(_) || c.place == .Flow {
+            if s.pinned(c.place) { out.push(line("pin", s.look.tr("Unpin from sidebar"), .Unpin, .Side(.Unpin(c.place.clone())))) }
+            else { out.push(line("pin", s.look.tr("Pin to sidebar"), .Pin, .Side(.Pin(c.clone())))) }
+        }
+    }
+    part_here(mut out)
+    if c.place is .Album(_) && shown is .Some(p) {
+        artist_lines(s, mut out, p.by)
+    }
+    let link = deezer.link_to(c.place)
+    if !link.is_empty() { out.push(line("link", s.look.tr("Copy link"), .Link, .Copy(link))) }
+    if own is .Some(id) {
+        part_here(mut out)
+        // Editing needs what the card does not say.
+        if shown.is_some() { out.push(line("edit", s.look.tr("Edit playlist"), .Sliders, .List(.Edit))) }
+        out.push(Line { danger: true, ..line("delete", s.look.tr("Delete playlist"), .Trash, .Over(.DeleteList { id: id.clone(), name: c.title.clone() })) })
+    }
+    out
+}
+
+priv fn State.own_lists(s: State) -> Vec<model.Playlist> { [p.clone() for p in s.lib.mine if p.mine] }
+
+priv fn add_lines(s: State, what: Adding) -> Vec<Line> {
+    let out: Vec<Line> = [line("new", s.look.tr("New playlist…"), .Plus, .List(.Of(what.clone())))]
+    let own = s.own_lists()
+    if !own.is_empty() { part_here(mut out) }
+    for i in 0..own.len() { out.push(line("l$i", own[i].title.clone(), .Grid, .Add { what: what.clone(), to: .List(own[i].id.clone()) })) }
+    out
+}
+
+/// How many lines the menu of the page has: without any, it has no button.
+priv fn page_rows(s: State) -> u64 { if page_card(s) is .Some(c) { trimmed(card_lines(s, c)).len() } else { 0 } }

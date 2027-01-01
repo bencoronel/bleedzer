@@ -1,0 +1,93 @@
+namespace bleedzer
+
+test "the start page and the library come back as they were saved, with whose they are" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        assert store.load_pages() is .None
+        let home = pretend_page(.Home)
+        let loved = pretend_page(.Loved)
+        assert store.save_pages(store.SavedPages { account: pretend_account(), pages: [home.clone(), loved.clone(), pretend_page(.Playlists), pretend_page(.Artists)] })
+        let .Some(got) = store.load_pages() else { assert false; return }
+        assert got.account == pretend_account() && got.pages.len() == 4
+        assert got.pages[0] == home && got.pages[2] == pretend_page(.Playlists) && got.pages[3] == pretend_page(.Artists)
+        assert got.pages[1].tracks == loved.tracks.slice(0, 100) && got.pages[1].total == loved.total
+        std.sys.Fs.write_atomic("/cache/bleedzer/pages.json", "{\"id\": \"1\", \"pages\": [")?
+        assert store.load_pages() is .None
+        assert store.forget_pages()
+        assert !std.sys.Fs.exists("/cache/bleedzer/pages.json")?
+        assert store.forget_pages()
+    }
+}
+
+priv fn woken() -> State {
+    let s = State.new(store.Settings {})
+    s.wake(store.SavedPages { account: pretend_account(), pages: [pretend_page(.Home), pretend_page(.Playlists)] })
+    s
+}
+
+test "what the last run left shows at once, and is read again once the session opens" {
+    let s = woken()
+    assert s.screen == .Main && s.entry.waking && !s.nav.loading && s.nav.page.is_some() && s.lib.mine.len() > 0 && s.saved_pages().is_none()
+    on(mut s, .Nav(.Playlists), mut ui.Cmds.new())
+    assert s.nav.page.is_some()
+    s.hear(.SignedIn(pretend_account()))
+    assert !s.entry.waking && s.view.place == .Playlists && s.nav.page.is_some() && s.nav.recent.len() == 1
+    let looks: u64 = 0
+    for o in s.out { if o is .Ask(.Look(p)) { if p == .Playlists { looks += 1 } } }
+    assert looks > 0
+    let .Some(kept) = s.saved_pages() else { assert false; return }
+    assert kept.pages.len() == 2
+}
+
+test "what the last run left goes when it is of someone else, or nobody can sign in" {
+    let other = woken()
+    on(mut other, .Love { track: "1", on: true }, mut ui.Cmds.new())
+    other.hear(.SignedIn(model.Account { id: "2", name: "Bo" }))
+    assert other.screen == .Main && other.nav.page.is_none() && other.lib.mine.is_empty() && other.nav.recent.is_empty() && other.lib.hearts.is_empty()
+    for o in other.out { assert !(o is .Ask(.Love { .. })) }
+    let nobody = woken()
+    nobody.hear(.Nobody)
+    assert nobody.screen == .SignIn && nobody.lib.account.is_none() && nobody.nav.page.is_none() && nobody.out.len() == 1 && nobody.out[0] is .ForgetPages
+    let offline = woken()
+    offline.hear(.Offline { why: "no network" })
+    assert offline.screen == .SignIn && offline.entry.again && offline.out.is_empty()
+    let left = woken()
+    on(mut left, .Entry(.SignOut), mut ui.Cmds.new())
+    assert !left.entry.waking && left.screen == .SignIn && left.out.any({ o => o is .ForgetPages }) && left.saved_pages().is_none()
+}
+
+test "a save that fails is logged once until one works, and so is the last one of the player" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        // A file where the folder should be: nothing can be written in it.
+        std.sys.Fs.write_atomic("/cfg", "")?
+        let s = State.new(store.Settings {})
+        s.log_saved("the settings", s.settings().save())
+        s.log_saved("the settings", s.settings().save())
+        std.sys.Fs.remove("/cfg")?
+        s.log_saved("the settings", s.settings().save())
+        std.sys.Fs.remove_tree("/cfg")?
+        std.sys.Fs.write_atomic("/cfg", "")?
+        s.log_saved("the settings", s.settings().save())
+        let window = std.sync.Channel.new<deezer.News>(0)
+        let late = std.sync.Channel.new<deezer.News>(0)
+        let told = std.sync.Channel.new<player.Told>(0)
+        defer std.sync.Channel.close_drain(move window) { move _n => () }
+        defer std.sync.Channel.close_drain(move late) { move _n => () }
+        defer std.sync.Channel.close_drain(move told) { move _t => () }
+        s.unsent = store.Unsent { account: "1", hearts: [("7", true)] }
+        let _ = told.try_send(.Unsaved("the queue"))
+        s.keep_unsent(window, late, told)
+        s.keep_unsent(window, late, told)
+        let lines = [l.split("  ")[1].clone() for l in std.sys.Fs.read_text("/cache/bleedzer/bleedzer.log")?.trim().split("\n")]
+        assert lines == ["the settings could not be saved", "the settings could not be saved", "the queue could not be saved", "the favorites could not be saved"]
+    }
+}
+
+test "what the player could not save is not shown to the person" {
+    let s = State.new(store.Settings {})
+    let before = s.toast.clone()
+    s.told(.Unsaved("the queue"))
+    assert s.toast == before
+}

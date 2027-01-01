@@ -48,11 +48,33 @@ test "the volume slider is always there, and the wheel, a drag and mute change i
     bar_send(mut s, mut w, .Down { x: r.x + r.w / 2.0, y })
     bar_send(mut s, mut w, .Move { x: r.x + r.w + 200.0, y: y - 200.0 })
     bar_send(mut s, mut w, .Up { x: r.x + r.w + 200.0, y: y - 200.0 })
-    assert s.playing.volume == 1.0 && !s.volume_held
+    assert s.playing.volume == 1.0 && !s.bar.volume_held
     bar_click(mut s, mut w, button)
     assert s.playing.volume == 0.0 && w.rect_of(bar_tools_id().child("slider")).is_some()
     bar_click(mut s, mut w, button)
     assert s.playing.volume == 1.0
+}
+
+test "dragging the progress line moves the song only when it is let go" {
+    let s = scene("home")
+    s.playing.total_ms = 100000
+    s.playing.at_ms = 0
+    let w = bar_open(mut s)
+    s.out = []
+    let .Some(r) = w.rect_of(ui.key("root").child("all").child("bar").child("middle").child("progress").child("seek")) else { assert false; return }
+    let y = r.y + r.h / 2.0
+    bar_send(mut s, mut w, .Move { x: r.x + 10.0, y })
+    bar_send(mut s, mut w, .Down { x: r.x + 10.0, y })
+    for part in [0.3f32, 0.7, 0.5] { bar_send(mut s, mut w, .Move { x: r.x + r.w * part, y }) }
+    assert s.bar.seek_held.is_some() && s.playing.at_ms == 0 && s.out.is_empty()
+    // The song going on does not take the knob away.
+    s.playing.at_ms = 1000
+    bar_send(mut s, mut w, .Up { x: r.x + r.w * 0.5, y })
+    assert s.bar.seek_held.is_none() && s.out.len() == 1
+    assert s.playing.at_ms > 48000 && s.playing.at_ms < 52000
+    // A plain click still goes there.
+    bar_click(mut s, mut w, ui.key("root").child("all").child("bar").child("middle").child("progress").child("seek"))
+    assert s.out.len() == 2 && s.bar.seek_held.is_none()
 }
 
 test "a focused volume slider takes the arrows" {
@@ -71,7 +93,7 @@ test "a right press on the song of the bar opens its menu, and elsewhere on the 
         let .Some(r) = w.rect_of(part) else { assert false; return }
         bar_send(mut s, mut w, .Down { x: r.x + 4.0, y: r.y + 4.0 }, .Right)
         bar_send(mut s, mut w, .Up { x: r.x + 4.0, y: r.y + 4.0 }, .Right)
-        assert if s.over is .Song { track, .. } { track.id == id } else { false }
+        assert if s.over is .Menu { of: .Song(track), .. } { track.id == id } else { false }
         bleedzer.on(mut s, .Over(.Nothing), mut ui.Cmds.new())
         w.invalidate()
         let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
@@ -108,7 +130,7 @@ test "each artist of a song leads to its own page" {
         if s.playing.track is .Some(t) { s.playing.track = .Some(model.Track { artists: [model.Artist { id: "2", name: "Ana" }, model.Artist { id: "5", name: "Bo" }], ..t.clone() }) }
         let w = bar_open(mut s)
         bar_click(mut s, mut w, line.index(i))
-        assert s.place == .Artist(if i == 0 { "2" } else { "5" })
+        assert s.view.place == .Artist(if i == 0 { "2" } else { "5" })
     }
     // A short name that fits is shown.
     let s = scene("loved")
@@ -128,7 +150,7 @@ test "each artist of a song leads to its own page" {
 test "the three parts of the bar stay apart in a narrow window" {
     for (width, lang) in [(960.0f32, model.Lang.Es), (640.0, .En), (1280.0, .Es)] {
         let s = scene("loved")
-        bleedzer.on(mut s, .Speak(lang), mut ui.Cmds.new())
+        bleedzer.on(mut s, .Settings(.Speak(lang)), mut ui.Cmds.new())
         answer_all(mut s)
         let w = bar_open(mut s, width)
         let bar = ui.key("root").child("all").child("bar")
@@ -142,26 +164,26 @@ test "the three parts of the bar stay apart in a narrow window" {
 
 test "the toast offers to undo a removal, and only that one" {
     let s = scene("loved")
-    let .Some(p) = s.page else { assert false; return }
+    let .Some(p) = s.nav.page else { assert false; return }
     let id = p.tracks[0].id.clone()
     bleedzer.on(mut s, .Love { track: id.clone(), on: false }, mut ui.Cmds.new())
     // Deezer's own word for it does not take the button away.
     answer_all(mut s)
-    assert s.undo_told && s.toast_left == 8
+    assert s.nav.undo_told && s.toast_left == 8
     let w = bar_open(mut s)
     let button = ui.key("root").child("toast").child("in").child("undo")
     bar_click(mut s, mut w, button)
-    assert s.undo.is_none() && s.undoable.is_none() && !s.undo_told
+    assert s.nav.undo.is_none() && s.nav.undoable.is_none() && !s.nav.undo_told
     assert s.out.any({ o => if o is .Ask(.Love { track, on }) { track == id && on } else { false } })
     s.say("Added to queue")
-    assert !s.undo_told
+    assert !s.nav.undo_told
 }
 
 test "the toast lets presses through beside its button, and stands over the bar of picked songs" {
     // An album's rows have only the name under the middle of the page.
     let s = scene("album")
     let w = bar_open(mut s)
-    s.undo = .Some(.Hearts([]))
+    s.nav.undo = .Some(.Hearts([]))
     s.say("Added to queue")
     w.invalidate()
     let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
@@ -170,14 +192,14 @@ test "the toast lets presses through beside its button, and stands over the bar 
     assert (820.0 - low.y - low.h - bleedzer.BAR_H - 16.0).abs() < 0.5
     // Beside the box, and on its words, a press reaches the song underneath.
     for x in [low.x - 40.0, low.x + 10.0] {
-        s.picked = []
+        s.nav.picked = []
         let y = low.y + low.h / 2.0
         bar_send(mut s, mut w, .Move { x, y })
         bar_send(mut s, mut w, .Down { x, y })
         bar_send(mut s, mut w, .Up { x, y })
-        assert s.picked.len() == 1
+        assert s.nav.picked.len() == 1
     }
-    s.picked = [0, 1]
+    s.nav.picked = [0, 1]
     w.invalidate()
     let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
     assert w.rect_of(at).map { move r => 820.0 - r.y - r.h - bleedzer.BAR_H } == .Some(72.0)
@@ -186,34 +208,34 @@ test "the toast lets presses through beside its button, and stands over the bar 
 test "ctrl+z undoes, but not from a field" {
     for (field, undone) in [(true, false), (false, true)] {
         let s = scene("home")
-        s.undo = .Some(.Hearts(["1000"]))
+        s.nav.undo = .Some(.Hearts(["1000"]))
         press(mut s, .Char { ch: 'z' }, ui.Mods { cmd: true }, if field { .Some(bleedzer.search_id()) } else { .None })
-        assert s.undoable.is_none() == undone || s.undo.is_some()
+        assert s.nav.undoable.is_none() == undone || s.nav.undo.is_some()
         assert s.out.any({ o => if o is .Ask(.Love { .. }) { true } else { false } }) == undone
     }
 }
 
 test "songs taken out of a playlist go back where they were" {
     let s = scene("playlist")
-    let .Some(p) = s.page else { assert false; return }
+    let .Some(p) = s.nav.page else { assert false; return }
     let was = [t.id.clone() for t in p.tracks]
     let total = p.total
     bleedzer.on(mut s, .RemoveFrom { playlist: "0", track: was[2].clone() }, mut ui.Cmds.new())
-    assert s.undo is .Some(.Songs { .. }) && s.undo_told
+    assert s.nav.undo is .Some(.Songs { .. }) && s.nav.undo_told
     answer_all(mut s)
-    assert s.undo_told && s.toast == "Removed from Night driving"
+    assert s.nav.undo_told && s.toast == "Removed from Night driving"
     bleedzer.on(mut s, .Undo, mut ui.Cmds.new())
-    let .Some(q) = s.page else { assert false; return }
+    let .Some(q) = s.nav.page else { assert false; return }
     assert [t.id.clone() for t in q.tracks] == was && q.total == total
     assert s.out.any({ o => if o is .Ask(.AddTo { playlist, tracks }) { playlist == "0" && tracks == [was[2].clone()] } else { false } })
     assert s.out.any({ o => if o is .Ask(.MoveSongs { moves, .. }) { moves == [(was[2].clone(), was[1].clone())] } else { false } })
     answer_all(mut s)
-    assert s.unsettled == 0
+    assert s.nav.unsettled == 0
 }
 
 test "the undo of a removal survives leaving the playlist, and not deleting it" {
     let s = scene("playlist")
-    let .Some(p) = s.page else { assert false; return }
+    let .Some(p) = s.nav.page else { assert false; return }
     let id = p.tracks[1].id.clone()
     let before = p.tracks[0].id.clone()
     bleedzer.on(mut s, .RemoveFrom { playlist: "0", track: id.clone() }, mut ui.Cmds.new())
@@ -222,14 +244,49 @@ test "the undo of a removal survives leaving the playlist, and not deleting it" 
     bleedzer.on(mut s, .Undo, mut ui.Cmds.new())
     assert s.out.any({ o => if o is .Ask(.MoveSongs { moves, .. }) { moves == [(id.clone(), before.clone())] } else { false } })
     s.out = []
-    s.undo = .Some(.Songs { list: "0", was: [] })
+    s.nav.undo = .Some(.Songs { list: "0", was: [] })
     s.hear(.Deleted("0"))
-    assert s.undo.is_none() && s.undoable.is_none()
+    assert s.nav.undo.is_none() && s.nav.undoable.is_none()
 }
 
 test "undoing a queue removal asks the player for the queue as it was" {
     let s = scene("home")
-    s.undo = .Some(.Queue { tracks: s.queue.clone(), at: s.queue_at })
+    s.nav.undo = .Some(.Queue { tracks: s.queue.clone(), at: s.queue_at })
     bleedzer.on(mut s, .Undo, mut ui.Cmds.new())
     assert s.out.any({ o => if o is .Deck(.PutBack { tracks, at }) { tracks.len() == s.queue.len() && at == s.queue_at } else { false } })
+}
+
+test "the progress line says the time it is pointed at, and only then" {
+    let s = scene("home")
+    s.playing.total_ms = 100000
+    let w = bar_open(mut s)
+    let .Some(r) = w.rect_of(ui.key("root").child("all").child("bar").child("middle").child("progress").child("seek")) else { assert false; return }
+    let tip = ui.key("root").child("when").child("over").child("in")
+    assert w.rect_of(tip).is_none()
+    let (x, y) = (r.x + r.w * 0.25, r.y + r.h / 2.0)
+    bar_send(mut s, mut w, .Move { x, y })
+    bar_send(mut s, mut w, .Move { x: x + 0.5, y })
+    let .Some(t) = w.rect_of(tip) else { assert false; return }
+    assert (t.x + t.w / 2.0 - x).abs() < 2.0 && (s.bar.seek_near.at - 0.25).abs() < 0.01
+    bar_send(mut s, mut w, .Move { x, y: 300.0 })
+    assert w.rect_of(tip).is_none()
+}
+
+test "a press on a cover plays its song or stops the one that plays, and with Ctrl it picks" {
+    for queue in [false, true] {
+        let s = scene(if queue { "queue" } else { "loved" })
+        s.out = []
+        let w = bar_open(mut s)
+        let (now, other) = if queue { (bleedzer.now_id(), bleedzer.grip_id(4)) } else { (bleedzer.page_row_id(s, 2), bleedzer.page_row_id(s, 4)) }
+        bar_click(mut s, mut w, now.child("c"))
+        assert s.out.len() == 1 && s.out[0] is .Deck(.Toggle)
+        s.out = []
+        bar_click(mut s, mut w, other.child("c"))
+        assert s.out.len() == 1 && (if queue { s.out[0] is .Deck(.Jump { row: 4 }) } else { s.out[0] is .Deck(.Play { at: 4, .. }) })
+        assert s.nav.picked.is_empty()
+        if queue { continue }
+        let .Some(r) = w.rect_of(other.child("c")) else { assert false; return }
+        for ev in [ui.Input.Down { x: r.x + 9.0, y: r.y + 9.0 }, ui.Input.Up { x: r.x + 9.0, y: r.y + 9.0 }] { mouse(mut s, mut w, mut ui.FakeShell {}, ev, 1, .Left, ui.Mods { cmd: true }, 9000) }
+        assert s.nav.picked == [4] && s.out.len() == 1
+    }
 }

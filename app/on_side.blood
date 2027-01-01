@@ -1,0 +1,40 @@
+/// What is done to the sidebar and its "Quick access".
+namespace bleedzer
+
+fn State.on_side(mut s: State, move m: SideMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Edge { x, held } => {
+            s.side.held = held
+            // Below 0 the edge is only taken or let go. Far to the left it folds.
+            if x >= 0.0 {
+                s.set.folded = x < (store.SIDE_MIN + FOLDED_W) / 2.0
+                if !s.set.folded { s.set.side_wide = std.num.clamp(x, store.SIDE_MIN, store.SIDE_MAX) }
+            }
+        }
+        .Fold => s.set.folded = !s.set.folded
+        .QuickTab(k) => { s.side.quick_tab = k; s.need_quick() }
+        .Unpin(p) => {
+            s.over = .Nothing
+            if p == .Flow { s.set.flow_pinned = false }
+            s.set.pins = [c.clone() for c in s.set.pins if c.place != p]
+        }
+        .Shut(k) => if k == 1 { s.set.shut_quick = !s.set.shut_quick } else { s.set.shut_lists = !s.set.shut_lists }
+        .Pin(c) => {
+            if c.place == .Flow { s.set.flow_pinned = !s.set.flow_pinned; return }
+            let had = s.set.pins.len()
+            s.set.pins = [p.clone() for p in s.set.pins if p.place != c.place]
+            if s.set.pins.len() == had { s.set.pins.push(c) }
+        }
+        .By(d) => s.side_to(std.num.min(s.side.scroll, s.side_view().1) + d, mut cmds)
+        .To(r) => s.side_to(r * s.side_view().1, mut cmds)
+        .Still(n) => if n == s.side.moves { s.side.moving = false }
+    }
+}
+
+/// Scrolls the sidebar and shows its bar until a moment after the last move.
+priv fn State.side_to(mut s: State, y: f32, mut cmds: ui.Cmds<Msg>) {
+    s.side.scroll = std.num.clamp(y, 0.0, s.side_view().1)
+    s.side.moving = true
+    s.side.moves += 1
+    cmds.after(std.time.millis(800), .Side(.Still(s.side.moves)))
+}

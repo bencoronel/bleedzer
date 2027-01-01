@@ -1,0 +1,383 @@
+/// What several parts of the window are drawn with: words, buttons, hints, and what is made of them.
+namespace bleedzer
+
+pub fn text_style(mut v: ui.View<Msg>, color: ui.Color, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, face) })
+}
+
+pub fn say(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, size: f32) {
+    let st = text_style(mut v, color, size, REGULAR)
+    v.text(key, text, st)
+}
+
+/// One line, cut with an ellipsis where it does not fit.
+pub fn one(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, size: f32) { one_in(mut v, key, text, color, size, REGULAR) }
+
+pub fn one_in(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, size: f32, face: u8) {
+    let st = text_style(mut v, color, size, face)
+    v.text_box(key, text, .Fill, .Fixed { pt: size * 1.4 }, st)
+}
+
+pub fn title(mut v: ui.View<Msg>, look: Look, key: str, text: str, size: f32) {
+    let st = text_style(mut v, look.ink, size, BOLD)
+    v.text(key, text, st)
+}
+
+/// A button with words: filled red, or only outlined.
+pub fn word_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, main: bool, move msg: Msg) {
+    let base = if main { deep_style(look, 12.0) } else { ui.Style { border: .Some(look.line), border_w: 1.0, ..hit_style(look, .Some(look.bg), 12.0) } }
+    let st = v.style(ui.Style { color: .Some(if main { look.on } else { look.ink }), font: ui.Font.sized(13.0, SEMI), pad: ui.Insets.xy(16.0, 7.0), ..base })
+    v.button_styled(key, label, st, msg.clone())
+    space_key(mut v, look, v.scope_id().child(key), msg)
+    hint(mut v, key, "")
+}
+
+/// A word or a letter in a small filled box.
+pub fn badge(mut v: ui.View<Msg>, look: Look, key: str, text: str, fill: ui.Color) {
+    let box = v.style(ui.Style { bg: .Some(fill), radius: 3.0 })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 16.0 }, align: .Center, style: box, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+        let st = text_style(mut v, look.bg, 10.0, BOLD)
+        v.text("t", text, st)
+    }
+}
+
+/// One of a few words to choose from.
+pub fn chip(mut v: ui.View<Msg>, look: Look, key: str, label: str, here: bool, move msg: Msg) {
+    let base = ui.Style { border_w: 1.0, border: .Some(if here { look.ember } else { look.line }), ..hit_style(look, .Some(if here { look.wine } else { look.bg }), 13.0) }
+    let st = v.style(ui.Style { color: .Some(if here { look.ink } else { look.muted }), font: ui.Font.sized(14.0, SEMI), pad: ui.Insets.xy(8.0, 3.0), ..base })
+    v.button_styled(key, label, st, msg.clone())
+    space_key(mut v, look, v.scope_id().child(key), msg)
+    hint(mut v, key, "")
+}
+
+/// A button with a picture and words, outlined.
+pub fn pill(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, main: bool, move msg: Msg) {
+    let base = if main { deep_style(look, 17.0) } else { ui.Style { border: .Some(look.line), border_w: 1.0, ..hit_style(look, .Some(look.bg), 12.0) } }
+    let st = v.style(base)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0, style: st, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        space_key(mut v, look, v.scope_id(), msg)
+        v.on_click(msg)
+        draw_icon(mut v, "i", icon, 17.0, if main { look.on } else { look.ink })
+        let words = text_style(mut v, if main { look.on } else { look.ink }, 13.0, SEMI)
+        v.text("t", label, words)
+    }
+    hint(mut v, key, "")
+}
+
+/// The same for what does not hear its own input yet: the menu opens in the middle of the window.
+pub fn menu_key(mut v: ui.View<Msg>, move msg: Msg) { v.on_key(.F { n: 10 }, ui.Mods { shift: true }, msg) }
+
+/// Shift+F10 on something in `rect`, as a right press on its left would be.
+pub fn menu_point(ev: ui.InputEvent) -> Option<(f32, f32)> {
+    if ev.kind is .Key { key, .. } && key is .F { n } && n == 10 && ev.mods.shift { .Some((ev.rect.x + 24.0, ev.rect.y + std.num.min(ev.rect.h, 48.0) - 6.0)) } else { .None }
+}
+
+/// For the field just closed: while one writes, these would leave the page or change the window.
+pub fn typing(mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.on_key(.Char { ch: 'b' }, ctrl, .Nothing)
+    v.on_key(.Char { ch: 'n' }, ctrl, .Nothing)
+    v.on_key(.Char { ch: ',' }, ctrl, .Nothing)
+    v.on_key(.Left, ui.Mods { opt: true }, .Nothing)
+    v.on_key(.Right, ui.Mods { opt: true }, .Nothing)
+}
+
+/// Whether the keyboard brought the focus to `id`, and that it left. A press does it with the pointer `over` it.
+pub fn tabbed(ev: ui.InputEvent, id: ui.Id, over: bool) -> Option<Msg> {
+    match ev.kind { .Focus => if over { .None } else { .Some(.Tabbed(id)) }, .Blur => .Some(.TabbedOff(id)), _ => .None }
+}
+
+/// The space bar plays and pauses, also after a press on a button; but on one the keyboard went to it presses that. For the box it is in, or the `id` just closed.
+pub fn space_key(mut v: ui.View<Msg>, look: Look, id: ui.Id, msg: Msg) {
+    if look.tabbed == .Some(id) { v.on_key(.Space, ui.Mods {}, msg.clone()) }
+}
+
+/// Names what was just closed, `key`, once the pointer rests on it. Only the nearest `on_input` hears the wheel, so it is handed on: `Roll`.
+/// `row`: the button is of that row of the page, whose menu the right press asks for.
+pub fn hint(mut v: ui.View<Msg>, key: str, label: str, row: Option<u64> = .None) { hint_at(mut v, v.scope_id().child(key), label, row) }
+
+/// Without a `label` it names nothing.
+pub fn hint_at(mut v: ui.View<Msg>, id: ui.Id, label: str, row: Option<u64> = .None) {
+    let over = v.hover_within(id)
+    v.on_input { move ev =>
+        if tabbed(ev, id, over) is .Some(m) { return .Send(m) }
+        if menu_point(ev) is .Some((x, y)) { return .Send(if row is .Some(r) { .RowMenu { row: r, x, y } } else { .RightAt { x, y } }) }
+        match ev.kind {
+            .Move => if label.is_empty() { .Pass } else { .Send(.Hint(Tip { id, label: label.clone(), x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h })) },
+            .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x, y: ev.rect.y }),
+            // The right button is not handed on to the row below either.
+            .Down { button: .Right, .. } => .Send(if row is .Some(r) { .RowMenu { row: r, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y } } else { .RightAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y } }),
+            _ => .Pass,
+        }
+    }
+}
+
+/// A square button that is only a picture, named by `label` for screen readers and under the pointer.
+pub fn icon_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, color: ui.Color, move msg: Msg, row: Option<u64> = .None, lit: bool = false, scale: f32 = 1.0) {
+    icon_box(mut v, look, key, label, icon, 32.0, 18.0, color, msg, lit, scale)
+    hint(mut v, key, label, row)
+}
+
+/// `lit`: what it turns on is on, which a dot under it says too, for who cannot tell the colours apart.
+pub fn icon_box(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, side: f32, size: f32, color: ui.Color, move msg: Msg, lit: bool = false, scale: f32 = 1.0) {
+    let st = v.style(ui.Style { scale, ..hit_style(look, .None, side / 2.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: st }) { mut v =>
+        space_key(mut v, look, v.scope_id(), msg)
+        v.on_click(msg)
+        v.describe_click_label(label)
+        if !lit { draw_icon(mut v, "i", icon, size, color); return }
+        v.stack("lit", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: side - 4.0 } }) { mut v =>
+            v.row("m", ui.Box { h: .Fill, align: .Center }) { mut v => draw_icon(mut v, "i", icon, size, color) }
+            v.col("under", ui.Box { h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.rect("d", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(color), radius: 2.0 }) })
+            }
+        }
+    }
+}
+
+/// How big a heart is on its way to being full: it swells and settles. `of` is what it is the heart of, so that another one's does not beat as it takes its place.
+pub fn beating(mut v: ui.View<Msg>, of: str, full: bool) -> f32 {
+    let x = v.spring("heart $of", if full { 1.0 } else { 0.0 }, motion.SNAP)
+    if full { 1.0 + 1.2 * std.num.clamp(x * (1.0 - x), 0.0, 0.25) } else { 1.0 }
+}
+
+/// For a name that leads somewhere, in the stack that is pressed: the line under it, `w` wide, while the pointer is there.
+pub fn underline(mut v: ui.View<Msg>, color: ui.Color, w: f32) {
+    if !v.hover_within(v.scope_id()) { return }
+    v.col("under", ui.Box { w: .Fixed { pt: w }, h: .Fill, justify: .End }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(color) }) }) }
+}
+
+/// What a page or a list says when it has nothing: what is missing, how to fill it, and a button that does.
+pub fn empty(mut v: ui.View<Msg>, look: Look, icon: Icon, name: str, more: str, act: Option<(str, Msg)> = .None) {
+    v.col("none", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 32.0) }) { mut v =>
+        let disc = v.style(ui.Style { bg: .Some(look.raised), radius: 32.0 })
+        v.row("i", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center, style: disc }) { mut v => draw_icon(mut v, "i", icon, 28.0, look.muted) }
+        v.spacer("air", .Fill, .Fixed { pt: 4.0 })
+        v.text("t", name, v.style(ui.Style { color: .Some(look.ink), font: ui.Font.aligned(16.0, SEMI, .Center) }))
+        if !more.is_empty() { v.text("m", more, v.style(ui.Style { color: .Some(look.muted), font: ui.Font.aligned(14.0, REGULAR, .Center) })) }
+        if act is .Some((label, msg)) { v.spacer("gap", .Fill, .Fixed { pt: 4.0 }); word_button(mut v, look, "do", label, false, msg.clone()) }
+    }
+}
+
+/// The round red button that plays. While what it plays is waited for, it breathes with `beat`.
+pub fn play_button(mut v: ui.View<Msg>, look: Look, key: str, side: f32, on: bool, move msg: Msg, beat: Option<bool> = .None) {
+    play_box(mut v, look, key, side, on, msg, beat)
+    hint(mut v, key, look.tr(if on { "Pause" } else { "Play" }))
+}
+
+/// The same without its `hint`, for where something else hears the pointer: only the first `on_input` counts. `icon` is for when it says something else than what a press does.
+pub fn play_box(mut v: ui.View<Msg>, look: Look, key: str, side: f32, on: bool, move msg: Msg, beat: Option<bool> = .None, icon: Option<Icon> = .None) {
+    let st = v.style(ui.Style { opacity: if beat == .Some(true) { 0.5 } else { 1.0 }, transition: if beat.is_some() { .Curve(motion.DRIFT.enter) } else { .Inherit }, ..red_style(look, side / 2.0) })
+    v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: st }) { mut v =>
+        space_key(mut v, look, v.scope_id(), msg)
+        v.on_click(msg)
+        v.describe_click_label(look.tr(if on { "Pause" } else { "Play" }))
+        draw_icon(mut v, "i", icon ?? (if on { Icon.Pause } else { Icon.Play }), side * 0.5, look.on)
+    }
+}
+
+/// A picture, whose corners are already cut, or its empty box.
+pub fn cover(s: State, mut v: ui.View<Msg>, key: str, url: str, px: u64, side: f32, radius: f32) {
+    let image = s.images.lookup(cover_key(url, px)) ?? ui.ImageId.none()
+    // The one of the card that led here, until the big one comes.
+    if image.is_none() && px == HERO { image = s.images.lookup(cover_key(url, CARD)) ?? ui.ImageId.none() }
+    if image.is_none() {
+        let st = v.style(ui.Style { bg: .Some(s.look.raised), radius })
+        v.rect(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st })
+    } else {
+        // Of its own name, so that it fades in where the empty box was.
+        v.image_styled("$key:on", ui.Size { w: side, h: side }, image, v.style(ui.Style { fade_enter: true }))
+    }
+}
+
+/// A line across.
+pub fn rule(mut v: ui.View<Msg>, look: Look, key: str) {
+    let st = v.style(ui.Style { bg: .Some(look.line) })
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// An empty field draws its label in the colour of its words.
+pub fn field_style(mut v: ui.View<Msg>, look: Look, empty: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(if empty { look.muted } else { look.ink }), bg: .Some(look.raised), border_w: 1.0, border: .Some(look.line)
+        radius: 12.0, pad: ui.Insets.xy(12.0, 8.0), font: ui.Font.sized(14.0, REGULAR)
+    })
+}
+
+/// Makes the box it is in open `over` under itself.
+priv fn opens(mut v: ui.View<Msg>, look: Look, label: str, over: Over) {
+    // The pointer's press says where the button is; the keyboard's does not.
+    v.on_drag { e => if e.kind is .End && e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h { .Some(.Over(over.beside(e.rect.x, e.rect.y + e.rect.h))) } else { .None } }
+    space_key(mut v, look, v.scope_id(), .Over(over.clone()))
+    v.on_click(.Over(over.clone()))
+    v.describe_click_label(label)
+}
+
+/// Opens a list beside itself; from the keyboard, in the middle of the window.
+priv fn icon_at(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon: Icon, move over: Over, side: f32 = 32.0, row: Option<u64> = .None) {
+    let st = v.style(hit_style(look, .None, side / 2.0))
+    v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: st }) { mut v =>
+        opens(mut v, look, label, over)
+        draw_icon(mut v, "i", icon, if side > 32.0 { 24.0 } else { 18.0 }, look.ink)
+    }
+    hint(mut v, key, label, row)
+}
+
+priv fn part(mut v: ui.View<Msg>, look: Look, key: str, name: str) {
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .End, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => one_in(mut v, "t", name, look.muted, 12.0, SEMI) }
+}
+
+/// What is set, what it does, and its control.
+priv fn setting(mut v: ui.View<Msg>, look: Look, key: str, name: str, more: str, control: (mut ui.View<Msg>) -> ()) {
+    // In a narrow page the words take a second line, and the row grows with them.
+    v.row(key, ui.Box { min_h: if more.is_empty() { 44.0 } else { 54.0 }, align: .Center, gap: 12.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        v.col("t", ui.Box { gap: 1.0 }) { mut v =>
+            say(mut v, "n", name, look.ink, 14.0)
+            if !more.is_empty() { say(mut v, "m", more, look.muted, 12.0) }
+        }
+        control(mut v)
+    }
+}
+
+priv fn toggle(mut v: ui.View<Msg>, look: Look, label: str, on: bool, move msg: Msg) {
+    let x = std.num.clamp(v.spring("slid", if on { 1.0 } else { 0.0 }, motion.SNAP), 0.0, 1.0)
+    let st = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(look.line, look.accent, x)), radius: 11.0, border_w: 2.0, border: .Some(ui.Color.clear()), hover_border: .Some(look.muted), pressed_border: .Some(look.ink) })
+    v.row("on", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 22.0 }, align: .Center, style: st, pad: ui.Insets { left: 4.0 + 18.0 * x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        space_key(mut v, look, v.scope_id(), msg)
+        v.on_click(msg)
+        v.describe_click_label(label)
+        v.describe_switch(on)
+        v.rect("k", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(white(), look.on, x)), radius: 7.0 }) })
+    }
+    hint(mut v, "on", "")
+}
+
+/// One of a few, with its round mark.
+priv fn choice(mut v: ui.View<Msg>, look: Look, key: str, name: str, more: str, here: bool, move msg: Msg) {
+    let st = v.style(hit_style(look, .None, 10.0))
+    v.row(key, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 12.0, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(msg)
+        v.describe_radio(here)
+        let ring = v.style(ui.Style { radius: 9.0, border_w: 2.0, border: .Some(if here { look.accent } else { look.muted }) })
+        v.row("r", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
+            if here { v.rect("d", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(look.accent), radius: 4.0 }) }) }
+        }
+        one(mut v, "t", name, look.ink, 14.0)
+        if !more.is_empty() { say(mut v, "m", more, look.muted, 13.0) }
+    }
+}
+
+/// A page of sections.
+pub fn sections(s: State, mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    let most = s.max_scroll()
+    let y = glide(s, mut v)
+    slide(s, mut v, key, s.list_view().0, most, std.num.min(s.view.scroll, most), y, 0.0, { by, tall => .SlideBy { by, tall } }, { r => .ScrollTo(r) }, body)
+}
+
+/// The tabs that fit: all of them, or a stretch with the one that is open and those beside it, which a press moves along.
+pub fn tabs_shown(widths: Vec<f32>, here: u64, gap: f32, room: f32) -> (u64, u64) {
+    let first: u64 = 0
+    let need = std.num.min(here + 2, widths.len())
+    while first + 1 < need && first < here {
+        let w: f32 = -gap
+        for i in first..need { w += widths[i] + gap }
+        // The one before stays, to go back.
+        if w <= room || first + 1 == here { break }
+        first += 1
+    }
+    let (end, x): (u64, f32) = (first, 0.0)
+    // Less than this of a name says nothing.
+    while end < widths.len() && (end == first || room - x >= std.num.min(widths[end], 40.0)) { x += widths[end] + gap; end += 1 }
+    (first, end)
+}
+
+priv fn tab_bar(s: State, names: Vec<str>, mut v: ui.View<Msg>, pad: f32 = PAD) {
+    // Closer and smaller when they would not fit.
+    let all: f32 = 0.0
+    for n in names { all += v.measure_text(n, ui.Font.sized(15.0, SEMI)) + TAB_GAP }
+    let room = s.content_w() - PAD * 2.0
+    let tight = all - TAB_GAP > room
+    let (size, gap): (f32, f32) = if tight { (13.0, 14.0) } else { (15.0, TAB_GAP) }
+    // The open one, the one before it and the start of the next have to fit.
+    let most = if tight { (room - gap * 2.0 - 40.0) / 2.0 } else { room }
+    let widths = [std.num.min(v.measure_text(n, ui.Font.sized(size, SEMI)) + 2.0, most) for n in names]
+    let (first, end) = tabs_shown(widths, s.view.tab, gap, room)
+    // What is left for the last one, which may be cut.
+    let used: f32 = 0.0
+    for i in first..end { if i + 1 < end { used += widths[i] + gap } }
+    if end > first { widths[end - 1] = std.num.min(widths[end - 1], room - used) }
+    let (x, w): (f32, f32) = (pad, 0.0)
+    for i in first..end { if i < s.view.tab { x += widths[i] + gap } else if i == s.view.tab { w = widths[i] } }
+    v.stack("tabs", ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
+        // One line for all of them, which goes from tab to tab. It lies under them, out of the way of a press.
+        let (x, w) = (v.spring("x", x, motion.SNAP), v.spring("w", w, motion.SNAP))
+        v.row("line", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("u", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(s.look.accent) }) })
+        }
+        v.row("names", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
+            for i in first..end {
+                let over = v.hover_within(v.scope_id().index(i))
+                let st = v.style(ui.Style { hover_bg: .None, ..hit_style(s.look, .None, 4.0) })
+                v.col_ix(i, ui.Box { w: .Fixed { pt: widths[i] }, h: .Fill, justify: .End, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                    space_key(mut v, s.look, v.scope_id(), .Tab(i))
+                    v.on_click(.Tab(i))
+                    v.text_box("t", names[i], .Fill, .Fixed { pt: size * 1.3 }, text_style(mut v, if i == s.view.tab || over { s.look.ink } else { s.look.muted }, size, SEMI))
+                }
+                hint_at(mut v, v.scope_id().index(i), "")
+            }
+        }
+    }
+    rule(mut v, s.look, "tabs_edge")
+    v.spacer("tabs_air", .Fill, .Fixed { pt: 12.0 })
+}
+
+/// Beside a part `view` high that stands at `at` of `most`.
+pub fn scrollbar(mut v: ui.View<Msg>, look: Look, view: f32, most: f32, at: f32, send: fn(f32) -> Msg) {
+    if most <= 0.0 { return }
+    let thumb = std.num.max(view * view / (view + most), 32.0)
+    let top = at / most * (view - thumb)
+    v.col("bar", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: view } }) { mut v =>
+        v.on_drag { e => .Some(send((e.y - e.rect.y - thumb / 2.0) / (view - thumb))) }
+        v.describe_range(top, 0.0, view - thumb, true, true)
+        v.describe(0, look.tr("Scroll the list"))
+        v.spacer("above", .Fill, .Fixed { pt: top })
+        let st = v.style(ui.Style { bg: .Some(look.line), hover_bg: .Some(look.muted), pressed_bg: .Some(look.muted), inherit_hover: true, radius: 4.0 })
+        v.rect("thumb", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: thumb }, style: st })
+    }
+}
+
+/// The scrollbar of what fills the window: it shows only while that moves, and keeps its place.
+pub fn moving_bar(s: State, mut v: ui.View<Msg>, view: f32, most: f32, at: f32, send: fn(f32) -> Msg) {
+    if most <= 0.0 { return }
+    let bar = v.spring("bar", if s.moving { 1.0 } else { 0.0 }, motion.SETTLE)
+    let fade = v.style(ui.Style { opacity: std.num.min(bar, 1.0), group_opacity: true })
+    v.row("over", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: view }, style: fade }) { mut v => if bar > 0.01 { scrollbar(mut v, s.look, view, most, at, send) } }
+}
+
+/// Something of any height, drawn at `y` on its way to `at`, that scrolls under its bar. The wheel says how tall it is.
+pub fn slide(s: State, mut v: ui.View<Msg>, key: str, view: f32, most: f32, at: f32, y: f32, gap: f32, by: fn(f32, f32) -> Msg, to: fn(f32) -> Msg, body: (mut ui.View<Msg>) -> ()) {
+    v.stack(key, ui.Box { h: .Fixed { pt: view }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        v.list("list", ui.Box { h: .Fill, style: clip }, ui.ListAt { first: 0, end: 1, anchor: 0, top: -y, sticky: .None, count: 1 }) { mut v =>
+            v.col("all", ui.Box { gap }) { mut v => body(mut v) }
+            // Measured before the wheel turns over a button, which cannot tell.
+            let unknown = !s.words.open && s.layout() == .Shelves
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Wheel { dy, .. } => .Send(by(dy, ev.rect.h)),
+                    .Move => if unknown && s.view.tall != ev.rect.h { .Send(.Tall(ev.rect.h)) } else { .Pass },
+                    _ => .Pass,
+                }
+            }
+        }
+        v.row("side", ui.Box { h: .Fill, justify: .End }) { mut v => moving_bar(s, mut v, view, most, at, to) }
+    }
+}
+
+/// The name of a dialog, and what closes it.
+priv fn dialog_head(mut v: ui.View<Msg>, look: Look, name: str) {
+    v.row("t", ui.Box { align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        one_in(mut v, "t", name, look.ink, 20.0, BOLD)
+        icon_button(mut v, look, "close", look.tr("Close"), .Close, look.ink, .Over(.Nothing))
+    }
+}

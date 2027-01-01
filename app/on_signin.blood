@@ -1,0 +1,168 @@
+/// Coming in and going out: what the person asks for, and what the library says of the session.
+namespace bleedzer
+
+fn State.on_signin(mut s: State, move m: EntryMsg) {
+    match move m {
+        .ArlTyped(shown) => s.entry.arl = unmask(s.entry.arl, shown)
+        .ArlSubmit => {
+            let arl = s.entry.arl.trim().clone()
+            s.entry.arl = ""
+            if !arl.is_empty() {
+                s.stop_waiting()
+                s.entry.signing = true
+                s.entry.again = false
+                s.entry.why = ""
+                s.out.push(.Ask(.SignIn(arl)))
+            }
+        }
+        .Begin => {
+            s.entry.waiting = true
+            s.entry.why = ""
+            s.out.push(.Ask(.BeginSignIn))
+        }
+        .Cancel => s.stop_waiting()
+        .Again => {
+            s.stop_waiting()
+            s.entry.again = false
+            s.entry.signing = true
+            s.entry.why = ""
+            s.out.push(.Ask(.SignInAgain))
+        }
+        .Guest => { s.stop_waiting(); s.screen = .Main; s.go(.Home, false); s.resume_queue() }
+        .Show => s.screen = .SignIn
+        .SignOut => {
+            if s.entry.waking { s.out = [] }
+            s.out.push(.Ask(.SignOut))
+            s.out.push(.Deck(.SignedOut))
+            s.signed_out("")
+        }
+    }
+}
+
+fn State.signed_in(mut s: State, move a: model.Account) {
+    let known = s.entry.waking && (if s.lib.account is .Some(old) { old.id == a.id } else { false })
+    if known { s.entry.waking = false } else { s.unwake() }
+    s.lib.account = .Some(move a)
+    s.entry.signing = false
+    s.entry.again = false
+    s.entry.waiting = false
+    s.ask_quality()
+    s.resume_queue()
+    if s.lib.account is .Some(me) { s.send_unsent(me.id.clone()) }
+    // The page first: they are answered one at a time.
+    let p = s.view.place.clone()
+    if known { s.out.push(.Ask(.Look(p))) } else {
+        // What was seen without an account has no hearts.
+        s.nav.recent = []
+        s.go(p, false)
+    }
+    s.out.push(.Ask(.Open { place: .Playlists, from: 0 }))
+    s.out.push(.Ask(.Notices))
+    // After the page: these are only for the hearts of the cards.
+    for mine in [model.Place.Albums, .Artists, .Podcasts] { s.out.push(.Ask(.Open { place: mine.clone(), from: 0 })) }
+}
+
+/// The library's answer to signing out.
+fn State.left(mut s: State) {
+    if s.entry.waking { s.out = [] }
+    s.out.push(.Deck(.SignedOut))
+    s.signed_out("")
+}
+
+fn State.expired(mut s: State, why: str) {
+    // The queue is kept for the way back.
+    if s.entry.waking { s.out = [] }
+    let kept = std.mem.replace(mut s.entry.restore, .None)
+    s.out.push(.Deck(.Expired))
+    s.signed_out(why)
+    s.entry.restore = kept
+}
+
+fn State.offline(mut s: State, why: str, move with: str) {
+    s.unwake()
+    s.entry.signing = false
+    // It may be the browser's sign-in that could not go on.
+    s.entry.waiting = false
+    s.entry.again = true
+    s.entry.why = s.look.fill(why, [with])
+}
+
+priv fn State.stop_waiting(mut s: State) {
+    if !s.entry.waiting { return }
+    s.entry.waiting = false
+    s.out.push(.Ask(.CancelSignIn))
+}
+
+/// Hands the queue of the last run to the player, once.
+priv fn State.resume_queue(mut s: State) {
+    if std.mem.replace(mut s.entry.restore, .None) is .Some(q) {
+        let store.SavedQueue { tracks, at, from, total, got, ms } = q
+        s.out.push(.Deck(.Restore { tracks, at, from, total, got, ms }))
+        if std.mem.replace(mut s.goes_on, false) { s.out.push(.Deck(.Resume)) }
+    }
+}
+
+/// Nobody is here: all that was of the account goes, and what was open over it. The place stays, for the next one in.
+priv fn State.leave_account(mut s: State) {
+    s.lib = Library {}
+    s.nav = Nav {}
+    s.view = PageView { place: s.view.place.clone() }
+    s.screen = .SignIn
+    s.entry.waking = false
+    s.words.open = false
+    s.over = .Nothing
+    s.bar.volume_held = false
+    s.bar.seek_held = .None
+    s.shut_suggestions()
+}
+
+priv fn State.signed_out(mut s: State, why: str) {
+    s.leave_account()
+    s.entry.restore = .None
+    s.entry.waiting = false
+    s.entry.signing = false
+    s.entry.again = false
+    s.entry.why = s.look.tr(why)
+    s.out.push(.ForgetPages)
+}
+
+/// Shows what the last run left, as whoever it was of, until the session opens.
+pub fn State.wake(mut s: State, move saved: store.SavedPages) {
+    let store.SavedPages { account, pages } = saved
+    s.lib.account = .Some(account)
+    s.entry.waking = true
+    s.screen = .Main
+    for p in move pages { s.hear(.Here(move p)) }
+    s.nav.loading = s.nav.page.is_none()
+}
+
+/// What was shown is not of who is here, or nobody is: as if it had never been.
+fn State.unwake(mut s: State) {
+    if !s.entry.waking { return }
+    s.leave_account()
+    s.out = []
+}
+
+/// A field that shows only dots: what it says now, turned back into the secret.
+pub fn unmask(old: str, shown: str) -> str {
+    let dots: u64 = 0
+    let typed = ""
+    for c in shown.chars() {
+        if c == 0x2022 { dots += 1 } else { typed.push_char(std.text.Char(c)) }
+    }
+    let kept = ""
+    let n: u64 = 0
+    for c in old.chars() {
+        if n == dots { break }
+        kept.push_char(std.text.Char(c))
+        n += 1
+    }
+    kept.push(typed)
+    kept
+}
+
+pub fn masked(secret: str) -> str {
+    let out = ""
+    for _ in secret.chars() { out.push("•") }
+    out
+}

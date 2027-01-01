@@ -33,7 +33,7 @@ priv fn made_songs(from: u64, n: u64) -> Vec<model.Track> { [made_song(from + i)
 
 priv fn made_mood(i: u64) -> model.Card {
     let names: [str; 8] = ["Motivation", "Party", "Chill", "Melancholy", "Focus", "You and me", "Sunrise", "Night"]
-    model.Card { place: .Mix("flow:$i"), title: made_pick(names, i), cover: "pretend:${40 + i}", round: true }
+    model.Card { place: .Mix(.Mood("$i")), title: made_pick(names, i), cover: "pretend:${40 + i}", round: true }
 }
 
 priv fn made_show(i: u64) -> model.Card {
@@ -154,7 +154,7 @@ pub fn pretend_page(place: model.Place) -> model.Page {
         .Playlist(id) => {
             let n = std.num.parse_u64(id) catch { std.Malformed => 0, std.Overflow => 0 }
             let p = made_list(n)
-            model.Page { place: .Playlist(id.clone()), title: p.title.clone(), subtitle: "by ${p.owner}", cover: p.cover.clone(), tracks: made_songs(n * 7, p.tracks), total: p.tracks, mine: p.mine, about: "For when there is no rush.", kind: 1 }
+            model.Page { place: .Playlist(id.clone()), title: p.title.clone(), subtitle: "by ${p.owner}", cover: p.cover.clone(), tracks: made_songs(n * 7, p.tracks), total: p.tracks, mine: p.mine, about: "For when there is no rush.", privacy: .Private }
         }
     }
 }
@@ -187,7 +187,7 @@ priv fn playing_row(mut s: State, at: u64) {
     now.on = true
     now.at_ms = 0
     now.total_ms = t.ms
-    now.preview = s.account.is_none()
+    now.preview = s.lib.account.is_none()
     s.told(.Queue { tracks: s.queue.clone(), at })
     s.told(.Now(now))
 }
@@ -216,16 +216,16 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
             }
             .Words(track) => s.hear(.Words { track, words: pretend_words() })
             .Love { track, on } => s.hear(.LoveSent { track, on })
-            .Save { on, .. } => s.hear(.Done(if on { "Saved to your library" } else { "Removed from your library" }))
+            .Save { place, on } => s.hear(deezer.saved_news(place, on))
             .NewPlaylist { .. } => s.hear(.Done("Playlist created"))
             .AddTo { .. } => s.hear(.Done("Added to playlist"))
             .MoveSongs { .. } => s.hear(.Moved)
-            .RemoveFrom { .. } => s.hear(.Done("Removed from the list"))
+            .RemoveFrom { .. } => s.hear(.Removed)
             .EditPlaylist { .. } => s.hear(.Done("Playlist updated"))
             .DeletePlaylist(id) => { s.hear(.Done("Playlist deleted")); s.hear(.Deleted(id.clone())) }
             .Refill { .. } | .NoticeRead(_) | .Visit(_) | .Speak(_) | .Quit => {}
             .Set(_) => s.hear(.Done("Saved"))
-            .Notices => if s.notices.is_empty() { s.hear(.Notices(pretend_notices())) }
+            .Notices => if s.lib.notices.is_empty() { s.hear(.Notices(pretend_notices())) }
             .Ban { on, .. } => s.hear(.Done(if on { "It no longer counts for your recommendations" } else { "We can recommend it to you again" }))
             .Dislike(_) => s.hear(.Done("We will not recommend it again"))
             .Suggest(of) => s.hear(.Suggested { of: of.clone(), words: [of.clone(), "$of live", "$of acoustic", "$of remix"] })
@@ -241,12 +241,8 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
             .Next => playing_row(mut s, s.queue_at + 1)
             .Previous => playing_row(mut s, if s.queue_at > 0 { s.queue_at - 1 } else { 0 })
             .Toggle => if s.playing.track.is_some() { s.playing.on = !s.playing.on }
-            .Enqueue(t) => s.queue.push(t)
-            .PlayNext(t) => {
-                if s.queue.is_empty() { s.queue.push(t) } else { s.queue.insert(s.queue_at + 1, t.clone()) catch { std.NotFound => s.queue.push(t) } }
-            }
             .Drop { row } => if row < s.queue.len() { let _ = s.queue.remove(row) ?? made_song(0) }
-            .Restore { .. } | .Refilled { .. } | .SignedIn(_) | .SignedOut | .Expired | .Resume | .Pause | .Seek { .. } | .Volume(_) | .Shuffle(_) | .Repeat(_) | .Quality(_) | .Curve(_) | .Notifications(_) | .Even(_) | .Raise | .Quit => {}
+            .Restore { .. } | .Refilled { .. } | .Love { .. } | .SignedIn(_) | .SignedOut | .Expired | .Resume | .Pause | .Seek { .. } | .Volume(_) | .Shuffle(_) | .Repeat(_) | .Quality(_) | .Curve(_) | .Notifications(_) | .Even(_) | .Raise | .Quit => {}
             .AddAll { tracks, next } => {
                 let row = if next && !s.queue.is_empty() { s.queue_at + 1 } else { s.queue.len() }
                 let all = s.queue.slice(0, row)
@@ -264,3 +260,5 @@ pub fn State.pretend_answer(mut s: State, move o: Out) {
 
 /// The window's drawing, without the pointer it asks for.
 pub fn draw(s: State, mut v: ui.View<Msg>) { let _ = draw_all(s, mut v) }
+
+priv fn songs(n: u64) -> Vec<model.Track> { [model.Track { id: "${i}", title: "t" } for i in 0..n] }

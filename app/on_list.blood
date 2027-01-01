@@ -1,0 +1,45 @@
+/// The dialog of a new or edited playlist.
+namespace bleedzer
+
+fn State.on_list(mut s: State, move m: ListMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Name(t) => s.list.name = t
+        .About(t) => s.list.about = t
+        .Privacy(p) => s.list.privacy = p
+        .Make => {
+            let title = s.list.name.trim().clone()
+            if !title.is_empty() {
+                s.over = .Nothing
+                let about = s.list.about.trim().clone()
+                if s.list.id.is_empty() {
+                    let to: Whither = .NewList { title, about, privacy: s.list.privacy }
+                    match std.mem.replace(mut s.list.of, .None) {
+                        .Some(what) => s.add(what, to)
+                        .None => s.add_there([], to)
+                    }
+                } else {
+                    s.out.push(.Ask(.EditPlaylist { id: s.list.id.clone(), title, about, privacy: s.list.privacy }))
+                }
+            }
+        }
+        .Edit => s.edit_list()
+        .Of(what) => {
+            // The picked ones as they are now: the page may change while the name is written.
+            let songs: Adding = if what is .Picked { .Songs(s.picked_tracks()) } else { what }
+            on(mut s, .Over(.NewList), mut cmds)
+            s.list.of = .Some(songs)
+        }
+    }
+}
+
+priv fn State.edit_list(mut s: State) {
+    let .Some(p) = s.nav.page else { return }
+    let .Playlist(id) = p.place else { return }
+    if !p.mine { return }
+    let (id, name, about, privacy) = (id.clone(), p.title.clone(), p.about.clone(), p.privacy)
+    s.list.id = id
+    s.list.name = name
+    s.list.about = about
+    s.list.privacy = privacy
+    s.over = .NewList
+}

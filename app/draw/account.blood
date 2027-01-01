@@ -6,30 +6,38 @@ priv const FORM_W: f32 = 760.0
 priv const FIELD_W: f32 = 220.0
 priv const BY_W: f32 = 110.0
 
-/// The parts of the settings, by their English names. Those of an account come with it, except what Deezer has nothing for.
-priv fn parts_of(s: State) -> Vec<str> {
-    if s.account.is_none() { return ["App", "Account"] }
-    let own: Option<model.Own> = if s.page is .Some(p) { p.own.clone() } else { .None }
+/// The parts of the settings.
+@derive(Copy, Eq)
+priv enum Part { App, Account, Content, Notifications, Devices }
+
+priv fn Part.name(p: Part, look: Look) -> str {
+    look.tr(match p { .App => "App", .Account => "Account", .Content => "Content", .Notifications => "Notifications", .Devices => "Devices" })
+}
+
+/// Those of an account come with it, except what Deezer has nothing for.
+priv fn parts_of(s: State) -> Vec<Part> {
+    if s.lib.account.is_none() { return [.App, .Account] }
+    let own: Option<model.Own> = if s.nav.page is .Some(p) { p.own.clone() } else { .None }
     let quiet = if own is .Some(o) { o.optins.is_empty() || o.channels.is_empty() } else { false }
-    if quiet { ["App", "Account", "Content", "Devices"] } else { ["App", "Account", "Content", "Notifications", "Devices"] }
+    if quiet { [.App, .Account, .Content, .Devices] } else { [.App, .Account, .Content, .Notifications, .Devices] }
 }
 
 /// Everything that can be set, in tabs. What is of the app shows always, also without an account or a connection.
 priv fn settings_page(s: State, mut v: ui.View<Msg>) {
     let parts = parts_of(s)
-    let part = parts[std.num.min(s.tab, parts.len() - 1)].clone()
+    let part = parts[std.num.min(s.view.tab, parts.len() - 1)]
     sections(s, mut v, "account") { mut v =>
         v.col("top", ui.Box { h: .Fixed { pt: PHEAD_H }, justify: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v => page_head(s, mut v, s.look.tr("Settings")) }
-        tab_bar(s, [s.look.tr(p) for p in parts], mut v)
+        tab_bar(s, [p.name(s.look) for p in parts], mut v)
         v.col("in", ui.Box { max_w: FORM_W, gap: 16.0, pad: ui.Insets { left: PAD, top: 8.0, right: PAD, bottom: 32.0 } }) { mut v =>
-            if part == "App" { app_settings(s, mut v); return }
-            let own: Option<model.Own> = if s.page is .Some(p) { p.own.clone() } else { .None }
+            if part == .App { app_settings(s, mut v); return }
+            let own: Option<model.Own> = if s.nav.page is .Some(p) { p.own.clone() } else { .None }
             if own is .Some(o) { account_settings(s, o, part, mut v); return }
             panel_box(mut v, s.look, "none", "") { mut v =>
-                if s.account.is_none() {
-                    setting(mut v, s.look, "in", s.look.tr("You're not signed in"), s.look.tr("Sign in to change your account")) { mut v => word_button(mut v, s.look, "go", s.look.tr("Sign in"), true, .ShowSignIn) }
-                } else if !s.error.is_empty() {
-                    setting(mut v, s.look, "error", s.look.tr("Couldn't load"), s.error) { mut v => word_button(mut v, s.look, "go", s.look.tr("Retry"), true, .Retry) }
+                if s.lib.account.is_none() {
+                    setting(mut v, s.look, "in", s.look.tr("You're not signed in"), s.look.tr("Sign in to change your account")) { mut v => word_button(mut v, s.look, "go", s.look.tr("Sign in"), true, .Entry(.Show)) }
+                } else if !s.nav.error.is_empty() {
+                    setting(mut v, s.look, "error", s.look.tr("Couldn't load"), s.nav.error) { mut v => word_button(mut v, s.look, "go", s.look.tr("Retry"), true, .Retry) }
                 } else {
                     setting(mut v, s.look, "wait", s.look.tr("Loading…"), "") { _ => {} }
                 }
@@ -47,39 +55,46 @@ priv fn app_settings(s: State, mut v: ui.View<Msg>) {
             select(s, mut v, s.look.tr("Quality"), .Quality, quality_w(s))
         }
         setting(mut v, s.look, "curve", s.look.tr("Volume curve"), s.look.tr("A higher exponent gives finer control at low volume")) { mut v =>
-            select(s, mut v, s.look.tr("Volume curve"), .Curve, if s.curve_own { FIELD_W - 72.0 } else { FIELD_W })
-            if s.curve_own {
-                let box = field_style(mut v, s.look, s.curve_text.is_empty())
-                v.field("n", "1-99", s.curve_text, ui.FieldSpec { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 36.0 }, style: box }) { move t => .CurveTyped(t) }
+            select(s, mut v, s.look.tr("Volume curve"), .Curve, if s.curve.own { FIELD_W - 72.0 } else { FIELD_W })
+            if s.curve.own {
+                let box = field_style(mut v, s.look, s.curve.text.is_empty())
+                v.field("n", "1-99", s.curve.text, ui.FieldSpec { w: .Fixed { pt: 60.0 }, h: .Fixed { pt: 36.0 }, style: box }) { move t => .Settings(.CurveTyped(t)) }
                 typing(mut v)
             }
         }
-        setting(mut v, s.look, "even", s.look.tr("Even out the volume"), s.look.tr("Every song sounds about as loud as the rest")) { mut v => toggle(mut v, s.look, s.look.tr("Even out the volume"), s.even, .Even(!s.even)) }
+        setting(mut v, s.look, "even", s.look.tr("Even out the volume"), s.look.tr("Every song sounds about as loud as the rest")) { mut v => toggle(mut v, s.look, s.look.tr("Even out the volume"), s.set.even, .Settings(.Even(!s.set.even))) }
     }
     panel_box(mut v, s.look, "window", s.look.tr("Window and notifications")) { mut v =>
         setting(mut v, s.look, "lang", s.look.tr("App language"), "") { mut v =>
             select(s, mut v, s.look.tr("App language"), .Lang, FIELD_W)
         }
         // With an account it is in its menu.
-        if s.account.is_none() { setting(mut v, s.look, "theme", s.look.tr("Theme and color"), "") { mut v => word_button(mut v, s.look, "go", s.look.tr("Change"), false, .Over(.Theme)) } }
+        if s.lib.account.is_none() { setting(mut v, s.look, "theme", s.look.tr("Theme and color"), "") { mut v => word_button(mut v, s.look, "go", s.look.tr("Change"), false, .Over(.Theme)) } }
         setting(mut v, s.look, "zoom", s.look.tr("Interface size"), "") { mut v =>
-            word_button(mut v, s.look, "less", "−", false, .Zoom(.Out))
-            say(mut v, "now", "${(s.zoom * 100.0 + 0.5).to_u64()} %", s.look.ink, 14.0)
-            word_button(mut v, s.look, "more", "+", false, .Zoom(.In))
+            word_button(mut v, s.look, "less", "−", false, .Settings(.Zoom(.Out)))
+            say(mut v, "now", "${(s.set.zoom * 100.0 + 0.5).to_u64()} %", s.look.ink, 14.0)
+            word_button(mut v, s.look, "more", "+", false, .Settings(.Zoom(.In)))
         }
-        setting(mut v, s.look, "notes", s.look.tr("Notify on song change"), "") { mut v => toggle(mut v, s.look, s.look.tr("Notify on song change"), s.notifications, .Notifications(!s.notifications)) }
+        setting(mut v, s.look, "notes", s.look.tr("Notify on song change"), "") { mut v => toggle(mut v, s.look, s.look.tr("Notify on song change"), s.set.notifications, .Settings(.Notifications(!s.set.notifications))) }
     }
     panel_box(mut v, s.look, "tray", s.look.tr("System tray")) { mut v =>
         let none = if s.tray { "" } else { s.look.tr("Your desktop doesn't show tray icons") }
-        setting(mut v, s.look, "close_tray", s.look.tr("Close to tray"), if none.is_empty() { s.look.tr("Music keeps playing when you close the window") } else { none }) { mut v => toggle(mut v, s.look, s.look.tr("Close to tray"), s.close_to_tray, .CloseToTray(!s.close_to_tray)) }
-        setting(mut v, s.look, "start_tray", s.look.tr("Start in tray"), s.look.tr("Starts without opening the window")) { mut v => toggle(mut v, s.look, s.look.tr("Start in tray"), s.start_in_tray, .StartInTray(!s.start_in_tray)) }
+        setting(mut v, s.look, "close_tray", s.look.tr("Close to tray"), if none.is_empty() { s.look.tr("Music keeps playing when you close the window") } else { none }) { mut v => toggle(mut v, s.look, s.look.tr("Close to tray"), s.set.close_to_tray, .Settings(.CloseToTray(!s.set.close_to_tray))) }
+        setting(mut v, s.look, "start_tray", s.look.tr("Start in tray"), s.look.tr("Starts without opening the window")) { mut v => toggle(mut v, s.look, s.look.tr("Start in tray"), s.set.start_in_tray, .Settings(.StartInTray(!s.set.start_in_tray))) }
     }
-    v.row("reset", ui.Box { justify: .End }) { mut v => word_button(mut v, s.look, "go", s.look.tr("Reset app settings"), false, .ResetSettings) }
+    if !s.version.is_empty() {
+        panel_box(mut v, s.look, "update", s.look.tr("Updates")) { mut v =>
+            let about = if s.ready.is_empty() { s.look.fill("You have version {}", [s.version.clone()]) } else { s.look.fill("Version {} is ready", [s.ready.clone()]) }
+            setting(mut v, s.look, "auto", s.look.tr("Update automatically"), about) { mut v => toggle(mut v, s.look, s.look.tr("Update automatically"), s.set.update, .Settings(.Update(!s.set.update))) }
+            if !s.ready.is_empty() { v.row("now", ui.Box { justify: .End }) { mut v => word_button(mut v, s.look, "go", s.look.tr("Restart and update"), true, .Restart) } }
+        }
+    }
+    v.row("reset", ui.Box { justify: .End }) { mut v => word_button(mut v, s.look, "go", s.look.tr("Reset app settings"), false, .Settings(.Reset)) }
 }
 
-priv fn account_settings(s: State, own: model.Own, part: str, mut v: ui.View<Msg>) {
+priv fn account_settings(s: State, own: model.Own, part: Part, mut v: ui.View<Msg>) {
     match part {
-        "Content" => {
+        .Content => {
             panel_box(mut v, s.look, "country", "") { mut v =>
                 setting(mut v, s.look, "c", s.look.tr("Country for your recommendations"), s.look.tr("The change may take a few hours to show")) { mut v =>
                     selector(mut v, s.look, s.look.tr("Country"), name_in(s.look, own.countries, own.country), .Pick { country: true }, FIELD_W)
@@ -93,17 +108,17 @@ priv fn account_settings(s: State, own: model.Own, part: str, mut v: ui.View<Msg
                 }
             }
         }
-        "Notifications" => panel_box(mut v, s.look, "optins", s.look.tr("Deezer notifications")) { mut v => optins(s, own, mut v) }
-        "Devices" => panel_box(mut v, s.look, "devices", s.look.tr("Connected devices")) { mut v => devices(s, own, mut v) }
-        _ => {
+        .Notifications => panel_box(mut v, s.look, "optins", s.look.tr("Deezer notifications")) { mut v => optins(s, own, mut v) }
+        .Devices => panel_box(mut v, s.look, "devices", s.look.tr("Connected devices")) { mut v => devices(s, own, mut v) }
+        .App | .Account => {
             panel_box(mut v, s.look, "who", s.look.tr("My details")) { mut v => who(s, own, mut v) }
             if !own.kid {
                 panel_box(mut v, s.look, "privacy", s.look.tr("Privacy")) { mut v =>
-                    setting(mut v, s.look, "p", s.look.tr("Private profile"), s.look.tr("No one will see what you listen to or your favorite music")) { mut v => toggle(mut v, s.look, s.look.tr("Private profile"), own.hidden, .Set(.Hidden(!own.hidden))) }
+                    setting(mut v, s.look, "p", s.look.tr("Private profile"), s.look.tr("No one will see what you listen to or your favorite music")) { mut v => toggle(mut v, s.look, s.look.tr("Private profile"), own.hidden, .Account(.Set(.Hidden(!own.hidden)))) }
                 }
             }
             panel_box(mut v, s.look, "web", s.look.tr("Everything else")) { mut v =>
-                setting(mut v, s.look, "w", s.look.tr("Email, password, subscription and account deletion"), s.look.tr("Changed on the Deezer website")) { mut v => word_button(mut v, s.look, "go", s.look.tr("More on deezer.com"), false, .WebAccount) }
+                setting(mut v, s.look, "w", s.look.tr("Email, password, subscription and account deletion"), s.look.tr("Changed on the Deezer website")) { mut v => word_button(mut v, s.look, "go", s.look.tr("More on deezer.com"), false, .Account(.Web)) }
             }
         }
     }
@@ -143,25 +158,25 @@ priv fn name_in(look: Look, all: Vec<model.Choice>, code: str) -> str {
 
 priv fn who(s: State, own: model.Own, mut v: ui.View<Msg>) {
     setting(mut v, s.look, "name", s.look.tr("Name"), "") { mut v =>
-        let st = field_style(mut v, s.look, s.draft.name.is_empty())
-        v.field("f", s.look.tr("Your name"), s.draft.name, ui.FieldSpec { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: 36.0 }, style: st }) { move t => .OwnName(t) }
+        let st = field_style(mut v, s.look, s.lib.draft.name.is_empty())
+        v.field("f", s.look.tr("Your name"), s.lib.draft.name, ui.FieldSpec { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: 36.0 }, style: st }) { move t => .Account(.Name(t)) }
         typing(mut v)
-        v.on_key(.Enter, ui.Mods {}, .OwnSave)
+        v.on_key(.Enter, ui.Mods {}, .Account(.Save))
     }
-    let wrong = s.draft.born.trim() != own.born && deezer.iso_day(s.draft.born).is_empty()
+    let wrong = s.lib.draft.born.trim() != own.born && model.iso_day(s.lib.draft.born).is_empty()
     setting(mut v, s.look, "born", s.look.tr("Date of birth"), if wrong { s.look.tr("Write it as 31/12/1990") } else { "" }) { mut v =>
-        let st = field_style(mut v, s.look, s.draft.born.is_empty())
-        v.field("f", s.look.tr("DD/MM/YYYY"), s.draft.born, ui.FieldSpec { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: 36.0 }, style: st }) { move t => .OwnBorn(t) }
+        let st = field_style(mut v, s.look, s.lib.draft.born.is_empty())
+        v.field("f", s.look.tr("DD/MM/YYYY"), s.lib.draft.born, ui.FieldSpec { w: .Fixed { pt: FIELD_W }, h: .Fixed { pt: 36.0 }, style: st }) { move t => .Account(.Born(t)) }
         typing(mut v)
-        v.on_key(.Enter, ui.Mods {}, .OwnSave)
+        v.on_key(.Enter, ui.Mods {}, .Account(.Save))
     }
     setting(mut v, s.look, "sex", s.look.tr("Sex"), "") { mut v =>
         select(s, mut v, s.look.tr("Sex"), .Sex, FIELD_W)
     }
     setting(mut v, s.look, "lang", s.look.tr("Account language"), s.look.tr("Used for Deezer's texts and emails")) { mut v =>
-        selector(mut v, s.look, s.look.tr("Account language"), name_in(s.look, own.langs, s.draft.lang), .Pick { country: false }, FIELD_W)
+        selector(mut v, s.look, s.look.tr("Account language"), name_in(s.look, own.langs, s.lib.draft.lang), .Pick { country: false }, FIELD_W)
     }
-    v.row("acts", ui.Box { justify: .End, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => word_button(mut v, s.look, "save", s.look.tr("Save"), s.own_unsaved().is_some(), .OwnSave) }
+    v.row("acts", ui.Box { justify: .End, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => word_button(mut v, s.look, "save", s.look.tr("Save"), s.own_unsaved().is_some(), .Account(.Save)) }
 }
 
 priv fn optins(s: State, own: model.Own, mut v: ui.View<Msg>) {
@@ -184,7 +199,7 @@ priv fn optins(s: State, own: model.Own, mut v: ui.View<Msg>) {
                             if b.0 != own.channels[i].code { continue }
                             let next = o.clone()
                             next.by = [(x.0.clone(), if x.0 == b.0 { !x.1 } else { x.1 }) for x in o.by]
-                            toggle(mut v, s.look, "${o.label}: ${own.channels[i].name}", b.1, .Set(.Optin(next)))
+                            toggle(mut v, s.look, "${o.label}: ${own.channels[i].name}", b.1, .Account(.Set(.Optin(next))))
                         }
                     }
                 }
@@ -212,22 +227,19 @@ priv fn devices(s: State, own: model.Own, mut v: ui.View<Msg>) {
 priv const PICKS: u64 = 60
 
 priv fn pick(s: State, mut v: ui.View<Msg>, country: bool) {
-    let .Some(p) = s.page else { return }
+    let .Some(p) = s.nav.page else { return }
     let .Some(own) = p.own else { return }
     let all = if country { own.countries.clone() } else { own.langs.clone() }
-    let now = if country { own.country.clone() } else { s.draft.lang.clone() }
-    let find = s.pick.trim().lower()
+    let now = if country { own.country.clone() } else { s.lib.draft.lang.clone() }
+    let find = s.lib.pick.trim().lower()
     let found = [c.clone() for c in all if c.name.lower().contains(find)]
     v.col("in", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
-        v.row("t", ui.Box { align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            one_in(mut v, "t", if country { s.look.tr("Country") } else { s.look.tr("Account language") }, s.look.ink, 20.0, BOLD)
-            icon_button(mut v, s.look, "close", s.look.tr("Close"), .Close, s.look.ink, .Over(.Nothing))
-        }
-        let st = field_style(mut v, s.look, s.pick.is_empty())
-        v.field("pick", s.look.tr("Search"), s.pick, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st }) { move t => .PickTyped(t) }
+        dialog_head(mut v, s.look, if country { s.look.tr("Country") } else { s.look.tr("Account language") })
+        let st = field_style(mut v, s.look, s.lib.pick.is_empty())
+        v.field("pick", s.look.tr("Search"), s.lib.pick, ui.FieldSpec { h: .Fixed { pt: 40.0 }, style: st }) { move t => .Account(.PickTyped(t)) }
         if found.is_empty() { v.row("none", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => say(mut v, "t", s.look.tr("No results."), s.look.muted, 14.0) } }
         v.scroll("rows", ui.Box { h: .Fixed { pt: std.num.min(360.0, std.num.max(s.height - 240.0, 88.0)) } }) { mut v =>
-            for i in 0..std.num.min(found.len(), PICKS) { choice(mut v, s.look, "p$i", found[i].name, "", found[i].code == now, .Picked(found[i].code.clone())) }
+            for i in 0..std.num.min(found.len(), PICKS) { choice(mut v, s.look, "p$i", found[i].name, "", found[i].code == now, .Account(.Picked(found[i].code.clone()))) }
             if found.len() > PICKS { v.row("more", ui.Box { pad: ui.Insets.all(8.0) }) { mut v => say(mut v, "t", s.look.tr("Type to see the rest."), s.look.muted, 13.0) } }
         }
     }
@@ -239,7 +251,7 @@ priv fn drop_device(mut v: ui.View<Msg>, look: Look, id: str, name: str) {
         say(mut v, "m", look.fill("“{}” will no longer be connected to your account.", [name.clone()]), look.muted, 14.0)
         v.row("acts", ui.Box { justify: .End, gap: 8.0 }) { mut v =>
             word_button(mut v, look, "no", look.tr("Cancel"), false, .Over(.Nothing))
-            word_button(mut v, look, "yes", look.tr("Remove"), true, .Set(.Device(id.clone())))
+            word_button(mut v, look, "yes", look.tr("Remove"), true, .Account(.Set(.Device(id.clone()))))
         }
     }
 }

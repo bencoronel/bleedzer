@@ -7,7 +7,7 @@ priv fn pages_sized(name: str, width: f32, height: f32, queue: bool) -> bleedzer
     let s = scene(name)
     s.width = width
     s.height = height
-    s.queue_open = queue
+    s.set.queue_open = queue
     s
 }
 
@@ -44,14 +44,14 @@ test "the rows start where the height of the heading says" {
 
 test "the names of the columns stay at the top once the heading is gone, and cover no row's menu" {
     let s = pages_sized("loved", 1280.0, 820.0, false)
-    s.scroll = s.head_h() + bleedzer.TRACK_H * 4.0
+    s.view.scroll = s.head_h() + bleedzer.TRACK_H * 4.0
     let w = pages_drawn(mut s)
     let .Some(r) = w.rect_of(pages_page_id().child("columns")) else { assert false; return }
     assert (r.y - bleedzer.TOP_H).abs() < 0.5 && r.h == bleedzer.STICKY_H
     bleedzer.on(mut s, .RightAt { x: 600.0, y: bleedzer.TOP_H + 10.0 }, mut ui.Cmds.new())
     assert s.over is .Nothing
     bleedzer.on(mut s, .RightAt { x: 600.0, y: bleedzer.TOP_H + bleedzer.STICKY_H + 10.0 }, mut ui.Cmds.new())
-    assert s.over is .Song { .. }
+    assert s.over is .Menu { of: .Song(_), .. }
 }
 
 test "a narrowing page drops the date, then the album, then the artist" {
@@ -74,5 +74,26 @@ test "a right press on a card opens its menu at the pointer" {
     let (x, y) = (r.x + r.w / 2.0, r.y + r.h - 20.0)
     mouse(mut s, mut w, mut sh, .Move { x, y }, 1, .Left, ui.Mods {}, 10)
     mouse(mut s, mut w, mut sh, .Down { x, y }, 2, .Right, ui.Mods {}, 20)
-    assert s.over is .Card { .. }
+    assert s.over is .Menu { of: .Card(_), .. }
+}
+
+test "the cards of a grid fill their row, whatever the width" {
+    for wide in [800.0f32, 960.0, 1111.0, 1280.0, 1700.0, 2560.0] {
+        for name in ["albums", "home"] {
+            let s = scene(name)
+            s.width = wide
+            let n = s.per_row().to_f32()
+            let used = n * s.card_w() + (n - 1.0) * bleedzer.CARD_GAP
+            let room = s.content_w() - (bleedzer.PAD - bleedzer.CARD_PAD) * 2.0 - (if name == "albums" { 12.0 } else { 0.0 })
+            assert used <= room && room - used < n && s.card_w() >= bleedzer.CARD_W
+        }
+    }
+}
+
+test "a page has the colour of its cover, and the lists of the library none" {
+    let s = scene("album")
+    assert s.page_tint().is_none()
+    let .Some(p) = s.nav.page else { assert false; return }
+    s.tints.insert(p.cover.clone(), ui.Color.srgb(90, 20, 20, 1.0))
+    assert s.page_tint().is_some() && scene("loved").page_tint().is_some() && scene("albums").page_tint().is_none()
 }

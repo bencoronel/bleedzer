@@ -1,0 +1,112 @@
+/// The settings of the app: what changes them, and what each can be.
+namespace bleedzer
+
+fn State.on_settings(mut s: State, move m: SettingsMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Even(on) => { s.set.even = on; s.out.push(.Deck(.Even(on))) }
+        .Quality(q) => { s.set.quality = q; s.ask_quality() }
+        .Curve(n) => { s.set.curve = n; s.curve.own = n != 1; s.curve.text = "$n"; s.out.push(.Deck(.Curve(n))) }
+        .CurveOwn => {
+            // What the original uses, to start from.
+            if !s.curve.own { s.on_settings(.Curve(4), mut cmds) }
+            cmds.focus(curve_id())
+        }
+        .CurveTyped(t) => {
+            let digits = ""
+            for c in t.chars() { if c >= 48 && c <= 57 && digits.len() < 2 { digits.push_char(std.text.Char(c)) } }
+            // Nothing or 0 is a number half written: the last good one stays.
+            let n = std.num.parse_u64(digits) catch { std.Malformed | std.Overflow => 0 }
+            if n > 0 { s.set.curve = n; s.out.push(.Deck(.Curve(n))) }
+            s.curve.text = digits
+        }
+        .Notifications(on) => { s.set.notifications = on; s.out.push(.Deck(.Notifications(on))) }
+        .CloseToTray(on) => s.set.close_to_tray = on
+        .Update(on) => s.set.update = on
+        .StartInTray(on) => s.set.start_in_tray = on
+        .Reset => {
+            let d = store.Choices {}
+            s.set.close_to_tray = d.close_to_tray
+            s.set.update = d.update
+            s.set.start_in_tray = d.start_in_tray
+            s.set.zoom = d.zoom
+            s.paint(d.tone, d.light)
+            s.on_settings(.Curve(d.curve), mut cmds)
+            s.on_settings(.Even(d.even), mut cmds)
+            s.on_settings(.Notifications(d.notifications), mut cmds)
+            s.on_settings(.Quality(d.quality), mut cmds)
+        }
+        .Speak(lang) => {
+            s.set.lang = lang
+            s.look.lang = lang
+            // They are written in the other one.
+            s.nav.recent = []
+            s.out.push(.Ask(.Speak(lang)))
+            // Without leaving the settings: what is being written there stays.
+            if s.view.place == .Account && s.lib.account.is_some() { s.out.push(.Ask(.Look(.Account))) }
+        }
+        .Zoom(z) => s.set.zoom = match z {
+            .Out => std.num.max(s.set.zoom - 0.1, store.ZOOM_MIN),
+            .Reset => 1.0,
+            .In => std.num.min(s.set.zoom + 0.1, store.ZOOM_MAX),
+        }
+        .Opted { of, at } => {
+            s.over = .Nothing
+            let all = options_of(s, of)
+            if at < all.len() { on(mut s, all[at].2.clone(), mut cmds) }
+        }
+        .Paint(t) => { let on = s.set.light; s.paint(t, on) }
+        .Light(on) => { let t = s.set.tone; s.paint(t, on) }
+    }
+}
+
+/// The qualities there are, and the name of each.
+pub const QUALITIES: [(model.Quality, str); 3] = [(.Mp3_128, "Standard"), (.Mp3_320, "High"), (.Flac, "High fidelity")]
+
+/// What a setting can be: its name, whether it is that now, and what sets it.
+pub fn options_of(s: State, of: Setting) -> Vec<(str, bool, Msg)> {
+    match of {
+        .Quality => [("${s.look.tr(q.1)} • ${s.rate_of(q.0)}", s.set.quality == q.0, .Settings(.Quality(q.0))) for q in QUALITIES]
+        .Curve => [(s.look.tr("Linear"), !s.curve.own, .Settings(.Curve(1))), (s.look.tr("Exponent"), s.curve.own, .Settings(.CurveOwn))]
+        .Lang => [(l.names().1.clone(), s.look.lang == l, .Settings(.Speak(l))) for l in model.LANGS]
+        .Sex => [
+            (s.look.tr("Female"), s.lib.draft.sex == "F", .Account(.Sex("F")))
+            (s.look.tr("Male"), s.lib.draft.sex == "M", .Account(.Sex("M")))
+            (s.look.tr("Non-binary"), s.lib.draft.sex == "NonBinary", .Account(.Sex("NonBinary")))
+        ]
+        // Only what Deezer lets this account have.
+        .Explicit => {
+            let own: Option<model.Own> = if s.nav.page is .Some(p) { p.own.clone() } else { .None }
+            let .Some(o) = own else { return [] }
+            let now = if o.explicit.is_empty() { "explicit_display" } else { o.explicit.clone() }
+            let names: Vec<(str, str)> = [("explicit_display", "Show"), ("explicit_no_recommendation", "Don't recommend"), ("explicit_hide", "Hide")]
+            [(s.look.tr(n.1), n.0 == now, .Account(.Set(.Explicit(n.0.clone())))) for n in names if n.0 == now || o.levels.contains(n.0)]
+        }
+    }
+}
+
+priv fn rank(q: model.Quality) -> u64 { match q { .Mp3_128 => 0, .Mp3_320 => 1, .Flac => 2 } }
+
+/// Whether the plan has it; without an account there is no plan to ask.
+pub fn State.in_plan(s: State, q: model.Quality) -> bool { if s.lib.account is .Some(a) { rank(q) <= rank(a.best) } else { true } }
+
+/// The plan caps what is asked for, not what the person chose: a better plan gets it back.
+fn State.ask_quality(mut s: State) {
+    let q = s.set.quality
+    if s.lib.account is .Some(a) { if !s.in_plan(q) { q = a.best } }
+    s.out.push(.Deck(.Quality(q)))
+}
+
+priv fn rate(q: model.Quality) -> str { match q { .Mp3_128 => "128 kb/s", .Mp3_320 => "320 kb/s", .Flac => "FLAC" } }
+
+/// How much sound it has, and whether the plan leaves it out.
+pub fn State.rate_of(s: State, q: model.Quality) -> str {
+    if s.in_plan(q) { rate(q) } else { "${rate(q)} • ${s.look.tr("not in your plan")}" }
+}
+
+/// What the song that plays came as, in words; "" when that is not known.
+pub fn State.sounds_as(s: State) -> str {
+    if s.playing.track.is_none() || s.playing.loading { return "" }
+    if s.playing.preview { return s.look.tr("30 s PREVIEW") }
+    if deezer.quality_of(s.playing.format) is .Some(q) { return rate(q) }
+    if s.playing.format == "MP3_MISC" { "MP3" } else { s.playing.format.clone() }
+}

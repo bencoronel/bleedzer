@@ -1,9 +1,6 @@
 /// The loop: the window on one side, the channels and the desktop on the other.
 namespace bleedzer
 
-/// The graphics host holds 256 pictures.
-priv const PICTURES: u64 = 200
-
 /// How many pictures are asked for at once. The rest wait here and not in the line, so that those of a new page go first.
 priv const ON_WAY: u64 = 16
 
@@ -11,15 +8,15 @@ priv const ON_WAY: u64 = 16
 priv const RESIZED: u64 = 2
 
 /// The smallest window, in points: the same on screen at any scale, down to what the pages need.
-priv fn least(zoom: f32) -> ui.app.Size {
+priv fn least(zoom: f32) -> ui.Size {
     let k = std.num.max(zoom, 1.0)
-    ui.app.Size { w: std.num.max((960.0 / k).ceil(), 800.0), h: std.num.max((620.0 / k).ceil(), 512.0) }
+    ui.Size { w: std.num.max((960.0 / k).ceil(), 800.0), h: std.num.max((620.0 / k).ceil(), 512.0) }
 }
 
 /// Sends out what `on` asked for and asks for the pictures that are missing.
 priv fn carry_out(mut s: State, lines: Lines) -> bool needs { desk.Bell, std.sys.Env, std.sys.Fs } {
     let did = false
-    while !s.waking && !s.out.is_empty() {
+    while !s.entry.waking && !s.out.is_empty() {
         let batch = std.mem.replace(mut s.out, [])
         for o in move batch {
             did = true
@@ -29,7 +26,7 @@ priv fn carry_out(mut s: State, lines: Lines) -> bool needs { desk.Bell, std.sys
                     desk.Bell.ring(lines.porter)
                 }
                 .Deck(d) => { let _ = lines.deck.send(move d) }
-                .ForgetPages => { if (try forget_pages()) is .Err(_) { s.say("Could not delete the saved pages.") } }
+                .ForgetPages => { if !store.forget_pages() { s.say("Could not delete the saved pages.") } }
             }
         }
     }
@@ -44,25 +41,32 @@ priv fn carry_out(mut s: State, lines: Lines) -> bool needs { desk.Bell, std.sys
     did
 }
 
-priv fn receive(mut s: State, lines: Lines, mut painted: Vec<Painted>) -> bool {
+priv fn receive(mut s: State, lines: Lines, mut painted: Vec<Painted>) -> bool needs { std.sys.Env, std.sys.Fs } {
     let did = false
-    while lines.news.try_recv() is .Ok(n) { s.hear(move n); did = true }
-    while lines.told.try_recv() is .Ok(t) { s.told(move t); did = true }
+    while lines.news.try_recv() is .Ok(n) {
+        if trouble_heard(n) is .Some(x) { let _ = store.log(s.now, x) }
+        s.hear(move n)
+        did = true
+    }
+    while lines.told.try_recv() is .Ok(t) {
+        if trouble_told(t) is .Some(x) { let _ = store.log(s.now, x) }
+        s.told(move t)
+        did = true
+    }
+    while lines.updates.try_recv() is .Ok(u) {
+        match move u {
+            .Ready(version) => { let _ = store.log(s.now, "updated to $version"); s.updated(version) }
+            .Failed(why) => { let _ = store.log(s.now, "update: $why") }
+        }
+        did = true
+    }
     while lines.painted.try_recv() is .Ok(p) { painted.push(move p); s.on_way -= std.num.min(s.on_way, 1); did = true }
     did
 }
 
-/// What day it is here, for what is said of the past.
-priv fn State.look_at_clock(mut s: State) needs { std.sys.Clock } {
-    let now = std.sys.Clock.wall()
-    // Without a zone, UTC will do.
-    s.zone = std.sys.Clock.zone_offset(now) catch { std.sys.IoError => 0 }
-    s.today = (now.ns / 1_000_000_000 + s.zone) / 86400
-}
-
 /// The menu of the tray, a line each.
 priv fn State.tray_words(s: State) -> str {
-    let love = if s.lovable() is .Some(t) { s.look.tr(if t.loved { "Remove from favorites" } else { "Add to favorites" }) } else { "" }
+    let love = if s.lovable() is .Some(t) { s.look.tr(if s.loved(t) { "Remove from favorites" } else { "Add to favorites" }) } else { "" }
     let mute = s.look.tr(if s.playing.volume > 0.0 { "Mute" } else { "Unmute" })
     "${s.look.tr("Hide Bleedzer\nShow Bleedzer\nPause\nPlay\nNext\nPrevious\nQuit")}\n$love\n$mute"
 }
@@ -80,14 +84,6 @@ fn oldest_unseen(kept: [str], seen: [str]) -> u64 {
     0
 }
 
-priv fn saved(set: Settings) -> bool needs { std.sys.Env, std.sys.Fs } {
-    try { set.save()?; true } catch { std.sys.IoError => false }
-}
-
-priv fn pages_saved(p: SavedPages) -> bool needs { std.sys.Env, std.sys.Fs } {
-    try { save_pages(p)?; true } catch { std.sys.IoError => false }
-}
-
 /// Shows the window until it is closed. `0` closed, `2` it could not be opened.
 pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk.Bell, desk.Dbus, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -97,6 +93,7 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
     }
     let painted: Vec<Painted> = []
     let kept: Vec<str> = []
+    let written = s.set.clone()
     let hearts = HeartsKept { left: s.unsent.hearts.len() }
     // 0 until the scale is first set: the remembered size already counts with it.
     let zoom: f32 = 0.0
@@ -116,16 +113,19 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
         mut s,
         |s, mut sh| {
             let spec = ui.app.WindowSpec {
-                kind: .Standard { initial_size: ui.app.Size { w: s.width, h: s.height }, min: .Some(least(s.zoom)), close: if s.tray && s.close_to_tray { .Hide } else { .Close }, visible: !s.hidden }
+                kind: .Standard { initial_size: ui.Size { w: s.width, h: s.height }, min: .Some(least(s.set.zoom)), close: if s.tray && s.set.close_to_tray { .Hide } else { .Close }, visible: !s.hidden }
                 theme: if s.look.light { .Light } else { .Dark }
             }
             sh.window_with(ui.app.MAIN, "Bleedzer", spec)
-            if s.tray && s.close_to_tray { sh.on_close(.Hide) }
-            sh.fd(lines.bell, .Nothing)
+            if s.tray && s.set.close_to_tray { sh.on_close(.Hide) }
+            // Windows has no such thing: there the bell wakes the loop by itself.
+            if !std.os.windows() { sh.fd(lines.bell, .Nothing) }
             if leave >= 0 { sh.fd(leave, .Nothing) }
             if tray_fd >= 0 { sh.fd(tray_fd, .Nothing) }
             if !s.toast.is_empty() { sh.every("tick", std.time.millis(1000), .Tick) }
+            if s.sings() is .Some(ms) { sh.every("sung $ms", std.time.millis(ms), .Words(.Sung)) }
             if s.waits() { sh.every("beat", std.time.millis(700), .Beat) }
+            if s.dances() { sh.every("bars", std.time.millis(100), .Bars) }
         },
         |_, s, mut v| {
             // Set here and not after the turn: the loop may sleep before that, with the old pointer on screen.
@@ -135,18 +135,19 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
         on,
     ) {
         host = r.window_handle(ui.app.MAIN)
-        if r.open_error_count() > 0 { return 2 }
+        if r.open_error_count() > 0 { let _ = store.log(s.now, "the window could not be opened"); return 2 }
         desk.Bell.clear(lines.bell)
         if leave >= 0 && desk.Bell.leaving(leave) { r.request_quit(); continue }
         s.look_at_clock()
         let changed = receive(mut s, lines, mut painted)
+        if s.restart { r.request_quit(); continue }
         if tray is .Some(t) {
             while t.next() is .Some(o) {
                 changed = true
                 if o == .Quit { r.request_quit(); continue }
-                on(mut s, .Tray(o), mut ui.Cmds.new())
+                let _ = r.send(mut s, ui.app.MAIN, .Tray(o), on) // through the window, or what it asks for later is lost
             }
-            if std.mem.replace(mut s.volume_told, false) { t.volume(s.playing.volume) }
+            if std.mem.replace(mut s.bar.volume_told, false) { t.volume(s.playing.volume) }
             s.tray = t.there()
             if s.hidden && !s.tray { s.hidden = false; changed = true }
             t.show(desk.TrayState { title: if s.playing.track is .Some(x) { "${x.title} — ${x.by()}" } else { "" }, playing: s.playing.on, shown: !s.hidden, words: s.tray_words() })
@@ -158,15 +159,15 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
                 changed = true
             }
         }
-        if zoom != s.zoom {
+        if zoom != s.set.zoom {
             // Alone, a new scale keeps the points and grows the window; the points change instead.
             if zoom > 0.0 {
-                let (min, k) = (least(s.zoom), zoom / s.zoom)
+                let (min, k) = (least(s.set.zoom), zoom / s.set.zoom)
                 s.width = std.num.max((s.width * k).round(), min.w)
                 s.height = std.num.max((s.height * k).round(), min.h)
             }
             let first = zoom == 0.0
-            zoom = s.zoom
+            zoom = s.set.zoom
             let (w, h) = (s.width.to_u32(), s.height.to_u32())
             let _ = r.with_window(ui.app.MAIN) { mut win =>
                 let min = least(zoom)
@@ -187,6 +188,8 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
             s.say(if done { "Link copied" } else { "The link could not be copied" })
             changed = true
         }
+        if s.set.update != written.update { let _ = lines.wanted.try_send(s.set.update) }
+        if s.unsaved(written) { written = s.set.clone(); s.log_saved("the settings", s.settings().save()) }
         s.keep_hearts(mut hearts)
         if carry_out(mut s, lines) { changed = true }
         for p in std.mem.replace(mut painted, []) {
@@ -209,8 +212,8 @@ pub fn window_loop(mut s: State, lines: Lines) -> u8 needs { ui.WindowHost, desk
             r.wake_now()
         }
     }
-    // The window is already gone: there is nowhere left to say it.
-    let _ = saved(s.settings())
-    if s.saved_pages() is .Some(p) { let _ = pages_saved(p) }
+    s.log_saved("the settings", s.settings().save())
+    if s.saved_pages() is .Some(p) { s.log_saved("the pages", store.save_pages(p)) }
+    let _ = store.log(s.now, "closed")
     0
 }

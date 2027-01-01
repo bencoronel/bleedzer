@@ -4,7 +4,7 @@ priv fn skeleton_top(name: str, width: f32, queue: bool, at: fn() -> ui.Id) -> f
     let s = scene(name)
     s.width = width
     s.height = 820.0
-    s.queue_open = queue
+    s.set.queue_open = queue
     let w = ui.Scene.open<bleedzer.Msg>(2048, s.width, s.height)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}

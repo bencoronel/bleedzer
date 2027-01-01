@@ -1,17 +1,5 @@
-/// Beside the page, what plays next; and over the whole window, the words of what plays.
+/// Beside the page, what plays next.
 namespace bleedzer
-
-pub fn full_screen(s: State, mut v: ui.View<Msg>) {
-    // The words are white on a dark colour in any theme.
-    let tint = if s.playing.track is .Some(t) { s.tints.lookup(t.cover) ?? black() } else { black() }
-    let st = v.style(ui.Style { bg: .Some(tint), clip_children: true, fade_enter: true, enter_dy: 24.0 })
-    v.col("full", ui.Box { h: .Fill, style: st }) { mut v => words(s, mut v) }
-}
-
-priv fn big_cover(s: State, mut v: ui.View<Msg>, side: f32, radius: f32) {
-    let url = if s.playing.track is .Some(t) { t.cover.clone() } else { "" }
-    cover(s, mut v, "cover", url, HERO, side, radius)
-}
 
 /// The queue, as high as the page and its strip.
 pub fn queue(s: State, mut v: ui.View<Msg>) {
@@ -19,12 +7,12 @@ pub fn queue(s: State, mut v: ui.View<Msg>) {
     v.col("queue", ui.Box { w: .Fixed { pt: s.queue_w() }, h: .Fill, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed { pt: QUEUE_HEAD }, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 2.0, bottom: 0.0 } }) { mut v =>
             one_in(mut v, "t", s.look.tr("Queue"), s.look.ink, 18.0, BOLD)
-            if s.account.is_some() && s.queue_at < s.queue.len() { icon_button(mut v, s.look, "keep", s.look.tr("Save the queue as a playlist"), .Plus, s.look.ink, .ListOf(.Queue)) }
+            if s.lib.account.is_some() && s.queue_at < s.queue.len() { icon_button(mut v, s.look, "keep", s.look.tr("Save the queue as a playlist"), .Plus, s.look.ink, .List(.Of(.Queue))) }
             if s.next_row() < s.queue.len() { icon_button(mut v, s.look, "clear", s.look.tr("Clear the queue"), .Trash, s.look.ink, .ClearQueue) }
             icon_button(mut v, s.look, "close", s.look.tr("Close queue"), .Close, s.look.ink, .ShowQueue)
         }
         if s.queue_at >= s.queue.len() {
-            v.row("none", ui.Box { h: .Fixed { pt: 120.0 }, align: .Center, justify: .Center }) { mut v => say(mut v, "t", s.look.tr("The queue is empty."), s.look.muted, 14.0) }
+            empty(mut v, s.look, .Stack, s.look.tr("The queue is empty."), s.look.tr("Play something, or add songs from their menu."))
             return
         }
         part_head(mut v, "playing") { mut v => one_in(mut v, "t", s.look.tr("Playing now"), s.look.muted, 12.0, SEMI) }
@@ -74,22 +62,22 @@ pub fn drag_step(s: State, row: u64, queue: bool, e: ui.DragEvent, move click: O
     match e.kind {
         // A new press: what Escape let go of is over.
         .Start => .Some(.DragOff)
-        .Move => if s.drag.is_some() || e.dx.abs() >= 6.0 || e.dy.abs() >= 6.0 { .Some(.Drag { row, x: e.x, y: e.y, queue }) } else { .None }
-        .End => if s.drag.is_some() { .Some(.Drop) } else if e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h { move click } else { .None }
+        .Move => if s.nav.drag.is_some() || e.dx.abs() >= 6.0 || e.dy.abs() >= 6.0 { .Some(.Drag { row, x: e.x, y: e.y, queue }) } else { .None }
+        .End => if s.nav.drag.is_some() { .Some(.Drop) } else if e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h { move click } else { .None }
         .Cancel => .Some(.DragOff)
     }
 }
 
 /// How a row looks while one is dragged: they slide apart, and that one shows, faint and ringed, where it would land. While the list scrolls they go with it instead.
 pub fn drag_style(s: State, i: u64, queue: bool) -> ui.Style {
-    let taken = if s.drag is .Some(d) { d.queue == queue && d.row == i } else { false }
+    let taken = if s.nav.drag is .Some(d) { d.queue == queue && d.row == i } else { false }
     let hit = hit_style(s.look, .None, 12.0)
-    ui.Style { opacity: if taken { 0.6 } else { 1.0 }, bg: if taken { .Some(s.look.surface) } else { hit.bg }, border_w: 2.0, border: .Some(if taken { s.look.ember } else { ui.Color.clear() }), clip_children: true, animate: s.drag.is_some() && !s.moving, ..hit }
+    ui.Style { opacity: if taken { 0.6 } else { 1.0 }, bg: if taken { .Some(s.look.surface) } else { hit.bg }, border_w: 2.0, border: .Some(if taken { s.look.ember } else { ui.Color.clear() }), clip_children: true, animate: s.nav.drag.is_some() && !s.moving, ..hit }
 }
 
 /// The dragged row when its place is not among `first..end`: it stays declared, without height, or its drag would end.
 pub fn dragged_away(s: State, first: u64, end: u64, queue: bool) -> Option<u64> {
-    let .Some(d) = s.drag else { return .None }
+    let .Some(d) = s.nav.drag else { return .None }
     if d.queue != queue { return .None }
     let to = s.drop_at(d)
     if to < first || to >= end { .Some(d.row) } else { .None }
@@ -109,10 +97,10 @@ pub fn grip(s: State, mut v: ui.View<Msg>, i: u64, queue: bool) {
 
 /// The song being dragged, beside the pointer.
 pub fn held_song(s: State, mut v: ui.View<Msg>) {
-    let (.Some(d), .Some(t)) = (s.drag, s.held()) else { return }
+    let (.Some(d), .Some(t)) = (s.nav.drag, s.held()) else { return }
     let left = std.num.max(std.num.min(d.x + 14.0, s.width - 336.0), 0.0)
     // Those that are picked go together.
-    let many = if !d.queue && s.picked.len() > 1 { s.picked.len() } else { 0 }
+    let many = if !d.queue && s.nav.picked.len() > 1 { s.nav.picked.len() } else { 0 }
     v.col("held", ui.Box { h: .Fill, pad: ui.Insets { left, top: std.num.max(d.y - TRACK_H / 2.0, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(s.look.surface), radius: 12.0, border_w: 1.0, border: .Some(s.look.line) })
         v.row("in", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: TRACK_H }, gap: 12.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
@@ -137,39 +125,25 @@ priv fn now_row(s: State, mut v: ui.View<Msg>) {
         v.on_click(.Jump(i))
         // Here it is not for the songs picked in the page.
         v.on_key(.Delete, ui.Mods {}, .Nothing)
-        song_cells(s, mut v, t, true)
+        song_cells(s, mut v, t, true, i)
         v.col("d", ui.Box { w: .Fixed { pt: 40.0 } }) { mut v => say(mut v, "t", clock(t.ms), s.look.ember, 12.0) }
     }
-    row_input(s, mut v, i)
+    row_input(mut v, i)
 }
 
-priv fn song_cells(s: State, mut v: ui.View<Msg>, t: model.Track, here: bool) {
-    track_art(s, mut v, t, here, 40.0)
+priv fn song_cells(s: State, mut v: ui.View<Msg>, t: model.Track, here: bool, i: u64) {
+    row_art(s, mut v, t, i, true)
     v.col("t", ui.Box { gap: 1.0 }) { mut v =>
         one_in(mut v, "t", t.title, if here { s.look.ember } else { s.look.ink }, 15.0, SEMI)
         one(mut v, "a", t.by(), s.look.muted, 13.0)
     }
 }
 
-/// Two presses play, the right one asks for its menu, and the wheel is the list's.
-priv fn row_input(s: State, mut v: ui.View<Msg>, i: u64) {
-    v.on_input { move ev =>
-        if menu_point(ev) is .Some((x, y)) { return .Send(.Over(.Queued { row: i, x, y })) }
-        match ev.kind {
-            .Down { button, clicks } => match button {
-                .Right => .Send(.RightAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
-                .Left => if clicks == 2 { .Send(.Jump(i)) } else { .Pass },
-                _ => .Pass,
-            },
-            .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
-            _ => .Pass,
-        }
-    }
-}
+priv fn row_input(mut v: ui.View<Msg>, i: u64) { v.on_input { move ev => row_event(ev, i, true) } }
 
 priv fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, h: f32 = TRACK_H) {
     let t = s.queue[i].clone()
-    let over = s.drag.is_none() && v.hover_within(v.scope_id().index(i + 1))
+    let over = s.nav.drag.is_none() && v.hover_within(v.scope_id().index(i + 1))
     let rest = drag_style(s, i, true)
     let st = v.style(ui.Style { bg: if over { .Some(s.look.raised) } else { rest.bg }, radius: 10.0, ..rest })
     v.row_ix(i + 1, ui.Box { h: .Fixed { pt: h }, gap: 10.0, align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
@@ -180,7 +154,7 @@ priv fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, h: f32 = TRACK_H) {
         let alt = ui.Mods { opt: true }
         if i > s.next_row() { v.on_key(.Up, alt, .MoveRow { row: i, to: i - 1, queue: true }) }
         v.on_key(.Down, alt, .MoveRow { row: i, to: i + 1, queue: true })
-        song_cells(s, mut v, t, false)
+        song_cells(s, mut v, t, false, i)
         // The button takes the place of the time under the pointer; it is there for the keyboard all along.
         v.stack("end", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
             v.row("d", ui.Box { h: .Fill, align: .Center }) { mut v => say(mut v, "t", if over { "" } else { clock(t.ms) }, s.look.muted, 12.0) }
@@ -189,83 +163,5 @@ priv fn queue_row(s: State, mut v: ui.View<Msg>, i: u64, h: f32 = TRACK_H) {
             }
         }
     }
-    row_input(s, mut v, i)
-}
-
-priv fn words(s: State, mut v: ui.View<Msg>) {
-    let look = look_of(s.tone, false, s.look.lang)
-    v.row("head", ui.Box { h: .Fixed { pt: WORDS_TOP }, pad: ui.Insets { left: 30.0, top: 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        icon_box(mut v, look, "close", look.tr("Close lyrics"), .Close, 44.0, 22.0, look.ink, .Show(.Words))
-        hint(mut v, "close", look.tr("Close lyrics"))
-    }
-    let side = std.num.clamp(s.width * 0.281, 240.0, 360.0)
-    v.row("body", ui.Box { h: .Fill, gap: 64.0, align: .Center, pad: ui.Insets { left: 95.0, top: 0.0, right: 64.0, bottom: 0.0 } }) { mut v =>
-        big_cover(s, mut v, side, 24.0)
-        v.col("words", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 64.0 }) { mut v => lines_of(s, mut v, look) }
-    }
-}
-
-priv fn sung(mut v: ui.View<Msg>, i: u64, text: str, color: ui.Color, size: f32) {
-    let st = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(size, BLACK, .Center) })
-    // A long line goes on in a second one.
-    v.col_ix(i, ui.Box { align: .Center }) { mut v => v.text("t", text, st) }
-}
-
-/// A line of timed words, which moves up as the song goes on; a press takes the song there. A preview is cut from somewhere in the song, so its times do not fit.
-priv fn verse(s: State, mut v: ui.View<Msg>, i: u64, line: model.Verse, look: Look, here: bool) {
-    let st = v.style(ui.Style { opacity: if here { 1.0 } else { UNSUNG }, animate: true, fade_enter: true })
-    v.col_ix(i, ui.Box { style: st }) { mut v =>
-        if !s.playing.preview { v.on_click(.SeekAt(line.ms)) }
-        sung(mut v, 0, if line.words.is_empty() { "♪" } else { line.words }, look.ink, std.num.clamp(s.width * 0.031, 26.0, 40.0))
-    }
-}
-
-/// A microphone in a ring that fills up until the first line.
-priv fn countdown(mut v: ui.View<Msg>, look: Look, waited: f32) {
-    v.stack("intro", ui.Box { w: .Fixed { pt: RING }, h: .Fixed { pt: RING } }) { mut v =>
-        v.canvas_static("ring", ui.Size { w: RING, h: RING }) { mut c =>
-            let middle = ui.canvas.Pt.new(RING / 2.0, RING / 2.0)
-            c.arc(middle, RING / 2.0 - 2.0, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 4.0, ink: ui.Color.srgb(0, 0, 0, 0.2) })
-            // From the top, clockwise.
-            c.arc(middle, RING / 2.0 - 2.0, -1.5708, -1.5708 + 6.2832 * std.num.clamp(waited, 0.0, 1.0), ui.canvas.StrokeStyle { width: 4.0, ink: look.ink })
-        }
-        v.row("mic", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => draw_icon(mut v, "i", .Mic, 24.0, look.ink) }
-    }
-}
-
-priv const RING: f32 = 88.0
-
-/// The lines around the sung one: as faint as large words can be on the lightest `tint_of` (contrast 3).
-pub const UNSUNG: f32 = 0.35
-
-priv fn lines_of(s: State, mut v: ui.View<Msg>, look: Look) {
-    if s.playing.track.is_none() { title(mut v, look, "none", look.tr("Play a song to see its lyrics."), 20.0); return }
-    let .Some(words) = s.lyrics else { title(mut v, look, "wait", look.tr("Loading lyrics…"), 20.0); return }
-    match words {
-        .Missing => title(mut v, look, "no", look.tr("No lyrics here."), 20.0)
-        .Plain(text) => {
-            let (view, most) = s.words_view()
-            let to = std.num.min(s.words_scroll, most)
-            let y = v.spring("y", to, motion.LEAD)
-            slide(s, mut v, "plain", view, most, to, y, 12.0, { by, tall => .WordsBy { by, tall } }, { r => .WordsTo(r) }) { mut v =>
-                let lines = text.split("\n")
-                for i in 0..lines.len() { sung(mut v, i, if lines[i].is_empty() { " " } else { lines[i] }, look.ink, 24.0) }
-            }
-        }
-        .Timed(lines) => {
-            let fit = std.num.min(std.num.max((s.height - BAR_H - 150.0) / 112.0, 3.0).to_u64(), 5)
-            let (first, waited) = intro(lines, s.playing.at_ms)
-            if waited < 1.0 {
-                countdown(mut v, look, v.spring("waited", waited, motion.SETTLE))
-                for i in first..std.num.min(first + fit - 1, lines.len()) { verse(s, mut v, i, lines[i], look, false) }
-                return
-            }
-            // The sung line stays second, so the screen follows the song.
-            let at = verse_at(lines, s.playing.at_ms)
-            let from = if at > 1 { at - 1 } else { 0 }
-            for i in from..std.num.min(from + fit, lines.len()) {
-                verse(s, mut v, i, lines[i], look, i == at)
-            }
-        }
-    }
+    row_input(mut v, i)
 }

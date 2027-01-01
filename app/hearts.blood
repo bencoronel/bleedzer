@@ -1,0 +1,18 @@
+/// Whether a song has a heart: asked here only. `Track.loved` is what Deezer said when the song was read.
+namespace bleedzer
+
+pub fn State.loved(s: State, t: model.Track) -> bool { s.lib.hearts.get(t.id) ?? t.loved }
+
+fn State.mark_loved(mut s: State, id: str, on: bool) {
+    s.lib.hearts.insert(id.clone(), on)
+    s.forget(.Loved)
+    // It keeps the queue for the next run.
+    s.out.push(.Deck(.Love { track: id.clone(), on }))
+}
+
+/// The favorite songs as just read are right where an old heart may not be. One that Deezer has not answered to is newer than they are.
+fn State.trust_hearts(mut s: State, read: Vec<model.Track>) {
+    for t in read {
+        if s.loved(t) != t.loved && !s.unsent.hearts.any({ h => h.0 == t.id }) { s.mark_loved(t.id, t.loved) }
+    }
+}

@@ -1,0 +1,245 @@
+/// The icons, drawn on a square of 20 points.
+namespace bleedzer
+
+pub fn draw_icon(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, color: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_icon(mut c, icon, size / 20.0, color) }
+}
+
+/// The speaker, with as many waves as it is loud; they fold away as it is muted, and a cross opens in their place.
+pub fn volume_icon(mut v: ui.View<Msg>, size: f32, color: ui.Color, volume: f32) {
+    let on = v.spring("on", if volume > 0.0 { 1.0 } else { 0.0 }, motion.SNAP)
+    let far = v.spring("far", if volume > 0.5 { 1.0 } else { 0.0 }, motion.SNAP)
+    v.canvas_static("i", ui.Size { w: size, h: size }) { mut c =>
+        let p = Pen { k: size / 20.0, color }
+        box(mut c, p, 1.5, 7.5, 5.0, 12.5); solid(mut c, p, 4.0, 7.5, 9.5, 3.0, 9.5, 17.0); solid(mut c, p, 4.0, 7.5, 9.5, 17.0, 4.0, 12.5)
+        wave(mut c, p, 4.6, on)
+        wave(mut c, p, 8.0, far * on)
+        let x = (1.0 - on) * 2.3
+        if x > 0.05 { stroke(mut c, p, 15.2 - x, 10.0 - x, 15.2 + x, 10.0 + x); stroke(mut c, p, 15.2 + x, 10.0 - x, 15.2 - x, 10.0 + x) }
+    }
+}
+
+/// An arc before the speaker, open as far as `open`.
+priv fn wave(mut c: ui.canvas.Ctx, p: Pen, r: f32, open: f32) {
+    if open < 0.05 { return }
+    let st = ui.canvas.StrokeStyle { width: 1.4 * p.k, ink: p.color, caps: ui.CAP_ROUND }
+    c.arc(ui.canvas.Pt.new(9.3 * p.k, 10.0 * p.k), r * p.k, -0.8 * open, 0.8 * open, st)
+}
+
+@derive(Copy)
+struct Pen { k: f32, color: ui.Color }
+
+priv fn stroke(mut c: ui.canvas.Ctx, p: Pen, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let st = ui.canvas.StrokeStyle { width: 1.4 * p.k, ink: p.color, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(x0 * p.k, y0 * p.k), ui.canvas.Pt.new(x1 * p.k, y1 * p.k), st)
+}
+
+priv fn solid(mut c: ui.canvas.Ctx, p: Pen, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+    c.tri_solid(ui.canvas.Pt.new(x0 * p.k, y0 * p.k), ui.canvas.Pt.new(x1 * p.k, y1 * p.k), ui.canvas.Pt.new(x2 * p.k, y2 * p.k), p.color, 0)
+}
+
+priv fn box(mut c: ui.canvas.Ctx, p: Pen, x0: f32, y0: f32, x1: f32, y1: f32) {
+    solid(mut c, p, x0, y0, x1, y0, x1, y1)
+    solid(mut c, p, x0, y0, x1, y1, x0, y1)
+}
+
+priv fn circle(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32) {
+    let st = ui.canvas.StrokeStyle { width: 1.4 * p.k, ink: p.color, caps: ui.CAP_ROUND }
+    c.arc(ui.canvas.Pt.new(x * p.k, y * p.k), r * p.k, 0.0, 6.2832, st)
+}
+
+/// A point of a cubic curve along one axis.
+priv fn along(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let u = 1.0 - t
+    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+}
+
+fn disc(mut c: ui.canvas.Ctx, p: Pen, x: f32, y: f32, r: f32) {
+    // A stroke as wide as the disc, that goes nowhere: its round ends are the disc.
+    capsule(mut c, p, r * 2.0, x, y, x + 0.01, y)
+}
+
+fn capsule(mut c: ui.canvas.Ctx, p: Pen, w: f32, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let st = ui.canvas.StrokeStyle { width: w * p.k, ink: p.color, caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(x0 * p.k, y0 * p.k), ui.canvas.Pt.new(x1 * p.k, y1 * p.k), st)
+}
+
+priv fn heart(mut c: ui.canvas.Ctx, p: Pen, full: bool) {
+    // The left half, from the tip up; the right one mirrors it.
+    let curves: [((f32, f32), (f32, f32), (f32, f32), (f32, f32)); 3] = [
+        ((10.0, 17.3), (6.0, 14.3), (2.2, 11.2), (2.2, 7.3)), ((2.2, 7.3), (2.2, 4.9), (4.0, 3.2), (6.2, 3.2)), ((6.2, 3.2), (7.8, 3.2), (9.2, 4.1), (10.0, 5.5)),
+    ]
+    let (a, b): (f32, f32) = (10.0, 17.3)
+    for i in 0..24 {
+        let (p0, p1, p2, p3) = curves[i / 8]
+        let t = (i % 8 + 1).to_f32() / 8.0
+        let x = along(p0.0, p1.0, p2.0, p3.0, t)
+        let y = along(p0.1, p1.1, p2.1, p3.1, t)
+        stroke(mut c, p, a, b, x, y)
+        stroke(mut c, p, 20.0 - a, b, 20.0 - x, y)
+        if full {
+            solid(mut c, p, 10.0, 8.5, a, b, x, y)
+            solid(mut c, p, 10.0, 8.5, 20.0 - a, b, 20.0 - x, y)
+        }
+        a = x
+        b = y
+    }
+}
+
+/// How far bar `i` of `Icon.Bars` rises: each at its own pace, so that they never go together.
+fn bar_rise(tick: u64, i: u64) -> f32 {
+    let still: [f32; 3] = [4.0, 8.0, 5.5]
+    if tick == 0 { return still[i] }
+    let pace: [f32; 3] = [0.71, 0.53, 0.89]
+    // Kept small, or the sine loses its steps after days of music.
+    let at = (tick % 10000).to_f32() * pace[i] + 2.0 * i.to_f32()
+    5.5 + 4.5 * std.f32.sin(at)
+}
+
+priv fn paint_icon(mut c: ui.canvas.Ctx, icon: Icon, k: f32, color: ui.Color) {
+    let p = Pen { k, color }
+    match icon {
+        .Pin | .Unpin => {
+            let (fat, thin): (f32, f32) = if icon == .Pin { (6.5, 3.0) } else { (1.4, 1.6) }
+            capsule(mut c, p, thin, 11.0, 2.5, 17.5, 9.0)
+            capsule(mut c, p, fat, 13.5, 6.5, 9.5, 10.5)
+            capsule(mut c, p, thin, 5.5, 8.0, 12.0, 14.5)
+            stroke(mut c, p, 8.5, 11.5, 3.0, 17.0)
+            if icon == .Unpin { stroke(mut c, p, 13.5, 14.0, 17.5, 18.0); stroke(mut c, p, 17.5, 14.0, 13.5, 18.0) }
+        }
+        .Bell => {
+            // The left half, from the foot up; the right one mirrors it. Then the foot and the clapper.
+            let sides: [((f32, f32), (f32, f32), (f32, f32), (f32, f32)); 2] = [((3.8, 14.0), (3.8, 14.0), (4.5, 9.7), (6.0, 6.8)), ((6.0, 6.8), (7.4, 3.8), (8.7, 3.8), (10.0, 3.8))]
+            let (a, b): (f32, f32) = (3.8, 14.0)
+            for i in 0..12 {
+                let (p0, p1, p2, p3) = sides[i / 6]
+                let t = (i % 6 + 1).to_f32() / 6.0
+                let x = along(p0.0, p1.0, p2.0, p3.0, t)
+                let y = along(p0.1, p1.1, p2.1, p3.1, t)
+                stroke(mut c, p, a, b, x, y)
+                stroke(mut c, p, 20.0 - a, b, 20.0 - x, y)
+                a = x
+                b = y
+            }
+            stroke(mut c, p, 3.8, 14.0, 16.2, 14.0)
+            stroke(mut c, p, 7.8, 14.0, 8.4, 15.8); stroke(mut c, p, 8.4, 15.8, 10.0, 16.4); stroke(mut c, p, 10.0, 16.4, 11.6, 15.8); stroke(mut c, p, 11.6, 15.8, 12.2, 14.0)
+        }
+        .Play => solid(mut c, p, 5.0, 3.0, 17.0, 10.0, 5.0, 17.0)
+        .Bars { tick } => for i in 0..3 {
+            let x = 5.0 + 5.0 * i.to_f32()
+            capsule(mut c, p, 3.0, x, 15.0, x, 15.0 - bar_rise(tick, i))
+        }
+        .Pause => { box(mut c, p, 5.0, 3.5, 8.5, 16.5); box(mut c, p, 11.5, 3.5, 15.0, 16.5) }
+        .Next => { solid(mut c, p, 3.0, 4.0, 13.0, 10.0, 3.0, 16.0); box(mut c, p, 14.0, 4.0, 16.5, 16.0) }
+        .Previous => { solid(mut c, p, 17.0, 4.0, 7.0, 10.0, 17.0, 16.0); box(mut c, p, 3.5, 4.0, 6.0, 16.0) }
+        .Shuffle => {
+            stroke(mut c, p, 2.0, 6.0, 6.0, 6.0); stroke(mut c, p, 6.0, 6.0, 13.0, 14.0); stroke(mut c, p, 13.0, 14.0, 17.0, 14.0)
+            stroke(mut c, p, 2.0, 14.0, 6.0, 14.0); stroke(mut c, p, 6.0, 14.0, 13.0, 6.0); stroke(mut c, p, 13.0, 6.0, 17.0, 6.0)
+            stroke(mut c, p, 15.0, 3.5, 18.0, 6.0); stroke(mut c, p, 18.0, 6.0, 15.0, 8.5)
+            stroke(mut c, p, 15.0, 11.5, 18.0, 14.0); stroke(mut c, p, 18.0, 14.0, 15.0, 16.5)
+        }
+        .Repeat | .RepeatOne => {
+            stroke(mut c, p, 3.0, 10.0, 3.0, 7.0); stroke(mut c, p, 3.0, 7.0, 5.0, 5.0); stroke(mut c, p, 5.0, 5.0, 16.0, 5.0)
+            stroke(mut c, p, 13.5, 2.5, 16.0, 5.0); stroke(mut c, p, 16.0, 5.0, 13.5, 7.5)
+            stroke(mut c, p, 17.0, 10.0, 17.0, 13.0); stroke(mut c, p, 17.0, 13.0, 15.0, 15.0); stroke(mut c, p, 15.0, 15.0, 4.0, 15.0)
+            stroke(mut c, p, 6.5, 12.5, 4.0, 15.0); stroke(mut c, p, 4.0, 15.0, 6.5, 17.5)
+            if icon == .RepeatOne { stroke(mut c, p, 8.8, 9.0, 10.4, 8.0); stroke(mut c, p, 10.4, 8.0, 10.4, 12.5) }
+        }
+        .Heart => heart(mut c, p, false)
+        .HeartFull => heart(mut c, p, true)
+        .Search => { circle(mut c, p, 8.5, 8.5, 5.5); stroke(mut c, p, 12.7, 12.7, 17.0, 17.0) }
+        .Home => {
+            stroke(mut c, p, 3.0, 9.0, 10.0, 3.0); stroke(mut c, p, 10.0, 3.0, 17.0, 9.0)
+            stroke(mut c, p, 5.0, 8.0, 5.0, 16.5); stroke(mut c, p, 5.0, 16.5, 15.0, 16.5); stroke(mut c, p, 15.0, 16.5, 15.0, 8.0)
+        }
+        .Flow => {
+            stroke(mut c, p, 2.5, 8.0, 2.5, 12.0); stroke(mut c, p, 6.2, 4.5, 6.2, 15.5); stroke(mut c, p, 10.0, 7.0, 10.0, 13.0)
+            stroke(mut c, p, 13.8, 3.0, 13.8, 17.0); stroke(mut c, p, 17.5, 8.0, 17.5, 12.0)
+        }
+        .Album => { circle(mut c, p, 10.0, 10.0, 7.5); circle(mut c, p, 10.0, 10.0, 1.8) }
+        .Artist => {
+            circle(mut c, p, 10.0, 6.5, 3.5)
+            stroke(mut c, p, 3.5, 17.0, 5.0, 13.5); stroke(mut c, p, 5.0, 13.5, 10.0, 12.0)
+            stroke(mut c, p, 10.0, 12.0, 15.0, 13.5); stroke(mut c, p, 15.0, 13.5, 16.5, 17.0)
+        }
+        .Queue => {
+            stroke(mut c, p, 3.0, 5.0, 17.0, 5.0); stroke(mut c, p, 3.0, 10.0, 11.0, 10.0); stroke(mut c, p, 3.0, 15.0, 11.0, 15.0)
+            solid(mut c, p, 13.5, 9.0, 18.5, 12.5, 13.5, 16.0)
+        }
+        .Words => {
+            stroke(mut c, p, 3.0, 4.0, 17.0, 4.0); stroke(mut c, p, 3.0, 8.0, 13.0, 8.0)
+            stroke(mut c, p, 3.0, 12.0, 17.0, 12.0); stroke(mut c, p, 3.0, 16.0, 10.0, 16.0)
+        }
+        .Grip => for y in 0..3 { disc(mut c, p, 7.0, 4.5 + y.to_f32() * 5.5, 1.5); disc(mut c, p, 13.0, 4.5 + y.to_f32() * 5.5, 1.5) }
+        .Link => {
+            // Two halves of a chain, and what joins them.
+            stroke(mut c, p, 8.5, 6.0, 5.5, 6.0); stroke(mut c, p, 5.5, 6.0, 2.5, 8.2); stroke(mut c, p, 2.5, 8.2, 2.5, 11.8); stroke(mut c, p, 2.5, 11.8, 5.5, 14.0); stroke(mut c, p, 5.5, 14.0, 8.5, 14.0)
+            stroke(mut c, p, 11.5, 6.0, 14.5, 6.0); stroke(mut c, p, 14.5, 6.0, 17.5, 8.2); stroke(mut c, p, 17.5, 8.2, 17.5, 11.8); stroke(mut c, p, 17.5, 11.8, 14.5, 14.0); stroke(mut c, p, 14.5, 14.0, 11.5, 14.0)
+            stroke(mut c, p, 6.8, 10.0, 13.2, 10.0)
+        }
+        .Trash => {
+            stroke(mut c, p, 3.5, 5.5, 16.5, 5.5); stroke(mut c, p, 7.5, 5.5, 8.0, 3.0); stroke(mut c, p, 8.0, 3.0, 12.0, 3.0); stroke(mut c, p, 12.0, 3.0, 12.5, 5.5)
+            stroke(mut c, p, 5.0, 5.5, 5.8, 17.0); stroke(mut c, p, 5.8, 17.0, 14.2, 17.0); stroke(mut c, p, 14.2, 17.0, 15.0, 5.5)
+            stroke(mut c, p, 8.3, 8.5, 8.6, 14.0); stroke(mut c, p, 11.7, 8.5, 11.4, 14.0)
+        }
+        .Plus => { stroke(mut c, p, 10.0, 4.0, 10.0, 16.0); stroke(mut c, p, 4.0, 10.0, 16.0, 10.0) }
+        .Then => { stroke(mut c, p, 3.0, 5.0, 14.0, 5.0); stroke(mut c, p, 3.0, 10.0, 9.0, 10.0); stroke(mut c, p, 3.0, 15.0, 9.0, 15.0); stroke(mut c, p, 14.0, 9.0, 14.0, 17.0); stroke(mut c, p, 11.0, 14.0, 14.0, 17.0); stroke(mut c, p, 17.0, 14.0, 14.0, 17.0) }
+        .Back => { stroke(mut c, p, 12.0, 4.0, 6.0, 10.0); stroke(mut c, p, 6.0, 10.0, 12.0, 16.0) }
+        .Close => { stroke(mut c, p, 5.0, 5.0, 15.0, 15.0); stroke(mut c, p, 15.0, 5.0, 5.0, 15.0) }
+        .Grid => {
+            stroke(mut c, p, 4.5, 3.0, 15.5, 3.0); stroke(mut c, p, 15.5, 3.0, 17.0, 4.5); stroke(mut c, p, 17.0, 4.5, 17.0, 15.5); stroke(mut c, p, 17.0, 15.5, 15.5, 17.0)
+            stroke(mut c, p, 15.5, 17.0, 4.5, 17.0); stroke(mut c, p, 4.5, 17.0, 3.0, 15.5); stroke(mut c, p, 3.0, 15.5, 3.0, 4.5); stroke(mut c, p, 3.0, 4.5, 4.5, 3.0)
+            stroke(mut c, p, 10.0, 3.0, 10.0, 17.0); stroke(mut c, p, 3.0, 10.0, 17.0, 10.0)
+        }
+        .Compass => {
+            circle(mut c, p, 10.0, 10.0, 7.5)
+            stroke(mut c, p, 13.2, 6.8, 11.4, 11.4); stroke(mut c, p, 11.4, 11.4, 6.8, 13.2); stroke(mut c, p, 6.8, 13.2, 8.6, 8.6); stroke(mut c, p, 8.6, 8.6, 13.2, 6.8)
+        }
+        .Podcast | .PodcastFull => {
+            if icon == .PodcastFull {
+                capsule(mut c, p, 6.6, 10.0, 5.8, 10.0, 9.0)
+            } else {
+                stroke(mut c, p, 7.0, 5.5, 7.0, 9.5); stroke(mut c, p, 13.0, 5.5, 13.0, 9.5)
+                c.arc(ui.canvas.Pt.new(10.0 * k, 5.5 * k), 3.0 * k, 3.1416, 6.2832, ui.canvas.StrokeStyle { width: 1.4 * k, ink: color, caps: ui.CAP_ROUND })
+                c.arc(ui.canvas.Pt.new(10.0 * k, 9.5 * k), 3.0 * k, 0.0, 3.1416, ui.canvas.StrokeStyle { width: 1.4 * k, ink: color, caps: ui.CAP_ROUND })
+            }
+            c.arc(ui.canvas.Pt.new(10.0 * k, 9.3 * k), 5.8 * k, 0.0, 3.1416, ui.canvas.StrokeStyle { width: 1.4 * k, ink: color, caps: ui.CAP_ROUND })
+            stroke(mut c, p, 10.0, 15.1, 10.0, 17.8); stroke(mut c, p, 7.0, 17.8, 13.0, 17.8)
+        }
+        .Fold => {
+            stroke(mut c, p, 4.0, 3.0, 16.0, 3.0); stroke(mut c, p, 17.0, 4.0, 17.0, 16.0); stroke(mut c, p, 16.0, 17.0, 4.0, 17.0); stroke(mut c, p, 3.0, 16.0, 3.0, 4.0)
+            stroke(mut c, p, 4.0, 3.0, 3.0, 4.0); stroke(mut c, p, 16.0, 3.0, 17.0, 4.0); stroke(mut c, p, 17.0, 16.0, 16.0, 17.0); stroke(mut c, p, 4.0, 17.0, 3.0, 16.0)
+            stroke(mut c, p, 7.0, 3.0, 7.0, 17.0); stroke(mut c, p, 13.2, 7.5, 10.7, 10.0); stroke(mut c, p, 10.7, 10.0, 13.2, 12.5)
+        }
+        .Dots => { disc(mut c, p, 4.0, 10.0, 1.5); disc(mut c, p, 10.0, 10.0, 1.5); disc(mut c, p, 16.0, 10.0, 1.5) }
+        .Renew => { stroke(mut c, p, 10.0, 3.0, 10.0, 13.0); stroke(mut c, p, 5.5, 8.5, 10.0, 13.0); stroke(mut c, p, 14.5, 8.5, 10.0, 13.0); stroke(mut c, p, 4.0, 17.0, 16.0, 17.0) }
+        .Down => { stroke(mut c, p, 3.0, 7.0, 10.0, 13.5); stroke(mut c, p, 10.0, 13.5, 17.0, 7.0) }
+        .Right => { stroke(mut c, p, 8.0, 4.0, 14.0, 10.0); stroke(mut c, p, 14.0, 10.0, 8.0, 16.0) }
+        .Stack => {
+            stroke(mut c, p, 2.5, 3.8, 17.5, 3.8); stroke(mut c, p, 17.5, 3.8, 17.5, 7.6); stroke(mut c, p, 17.5, 7.6, 2.5, 7.6); stroke(mut c, p, 2.5, 7.6, 2.5, 3.8)
+            stroke(mut c, p, 2.5, 11.8, 17.5, 11.8); stroke(mut c, p, 2.5, 15.8, 17.5, 15.8)
+        }
+        .Sliders => {
+            circle(mut c, p, 5.0, 5.0, 2.0); stroke(mut c, p, 7.0, 5.0, 18.0, 5.0)
+            circle(mut c, p, 15.0, 10.0, 2.0); stroke(mut c, p, 2.5, 10.0, 13.0, 10.0)
+            circle(mut c, p, 5.0, 15.0, 2.0); stroke(mut c, p, 7.0, 15.0, 18.0, 15.0)
+        }
+        .Gear => {
+            circle(mut c, p, 10.0, 10.0, 2.6); circle(mut c, p, 10.0, 10.0, 5.6)
+            let teeth: [(f32, f32); 8] = [(1.0, 0.0), (0.707, 0.707), (0.0, 1.0), (-0.707, 0.707), (-1.0, 0.0), (-0.707, -0.707), (0.0, -1.0), (0.707, -0.707)]
+            for (x, y) in teeth {
+                capsule(mut c, p, 2.4, 10.0 + x * 6.4, 10.0 + y * 6.4, 10.0 + x * 7.4, 10.0 + y * 7.4)
+            }
+        }
+        .Check => { stroke(mut c, p, 4.0, 10.5, 8.0, 14.5); stroke(mut c, p, 8.0, 14.5, 16.0, 5.5) }
+        .HomeFull => { solid(mut c, p, 2.2, 9.6, 10.0, 2.6, 17.8, 9.6); box(mut c, p, 4.4, 8.0, 15.6, 17.0) }
+        .GridFull => { box(mut c, p, 2.6, 2.6, 9.3, 9.3); box(mut c, p, 10.7, 2.6, 17.4, 9.3); box(mut c, p, 2.6, 10.7, 9.3, 17.4); box(mut c, p, 10.7, 10.7, 17.4, 17.4) }
+        .AlbumFull => c.arc(ui.canvas.Pt.new(10.0 * k, 10.0 * k), 5.3 * k, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 5.8 * k, ink: color, caps: 0 })
+        .ArtistFull => { disc(mut c, p, 10.0, 6.4, 4.0); capsule(mut c, p, 5.2, 6.2, 15.2, 13.8, 15.2) }
+        .Clock => { circle(mut c, p, 10.0, 10.0, 7.5); stroke(mut c, p, 10.0, 5.5, 10.0, 10.0); stroke(mut c, p, 10.0, 10.0, 13.0, 11.8) }
+        .Mic => {
+            circle(mut c, p, 13.2, 6.8, 3.8)
+            stroke(mut c, p, 9.7, 5.8, 3.0, 14.8); stroke(mut c, p, 3.0, 14.8, 5.2, 17.0); stroke(mut c, p, 5.2, 17.0, 14.2, 10.3)
+        }
+    }
+}

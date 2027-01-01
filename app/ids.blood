@@ -1,0 +1,57 @@
+/// The ids of what the keys, the pointer and the focus look for: the one place that knows how the window is nested.
+namespace bleedzer
+
+priv fn all_id() -> ui.Id { ui.key("root").child("all") }
+priv fn main_id() -> ui.Id { all_id().child("top").child("main") }
+priv fn queue_id() -> ui.Id { all_id().child("top").child("queue") }
+priv fn settings_id() -> ui.Id { main_id().child("account").child("list").child("all") }
+priv fn tools_id() -> ui.Id { all_id().child("bar").child("tools") }
+priv fn edge_id() -> ui.Id { ui.key("root").child("edge").child("grip") }
+priv fn quick_id(i: u64) -> ui.Id { all_id().child("top").child("side").child("all").child("list").child("quick").child("q$i") }
+
+/// The search field, for Ctrl+K.
+pub fn search_id() -> ui.Id { main_id().child("strip").child("find").child("search") }
+
+/// The field for the power of the volume curve.
+pub fn curve_id() -> ui.Id { settings_id().child("in").child("sound").child("curve").child("n") }
+
+/// What a menu is drawn in.
+pub fn menu_id() -> ui.Id { ui.key("root").child("over").child("menus").child("main").child("sheet") }
+
+/// What drags a row of the page, and one of the queue: the whole row.
+pub fn page_grip_id(row: u64) -> ui.Id { main_id().child("body").child("list").index(row + 1).child("grip") }
+pub fn grip_id(row: u64) -> ui.Id { queue_id().child("rows").child("list").index(row + 1) }
+
+/// The song that plays, over the rows of the queue.
+pub fn now_id() -> ui.Id { queue_id().child("now") }
+
+/// A row of the page itself.
+pub fn page_row_id(s: State, row: u64) -> ui.Id { page_slot_id(s, if s.layout() == .Tracks { s.place_of(row) } else { row }) }
+
+/// What stands in place `slot` of the songs of the page.
+pub fn page_slot_id(s: State, slot: u64) -> ui.Id {
+    let list = if s.layout() == .Tracks { main_id().child("body").child("list") } else { main_id().child("shelves").child("list").child("all").child("songs").child("rows") }
+    list.index(slot + 1)
+}
+
+/// What takes presses without being a button: what closes a menu at a press outside, the box of the menu, and the two ends of the player bar, which hear the right press and the wheel.
+priv fn plain_ids() -> [ui.Id; 6] {
+    let (over, under) = (ui.key("root").child("over"), ui.key("root").child("under").child("over"))
+    [over, over.child("sheet"), under, under.child("sheet"), all_id().child("bar").child("now"), tools_id()]
+}
+
+/// What takes the wheel is under the pointer everywhere, and is no button.
+priv fn wheeled() -> [ui.Id; 6] {
+    [
+        all_id().child("top").child("side"), main_id().child("body").child("list"), main_id().child("shelves").child("list").child("all"), settings_id()
+        queue_id().child("rows").child("list"), all_id().child("top").child("full").child("body").child("words").child("lines")
+    ]
+}
+
+/// The places where one types.
+priv fn fields() -> [ui.Id; 12] {
+    let dialog = ui.key("root").child("over").child("sheet").child("in")
+    let head = main_id().child("body").child("list").child("head")
+    let who = settings_id().child("in").child("who")
+    [search_id(), all_id().child("login").child("paste").child("arl"), dialog.child("name"), dialog.child("about"), curve_id(), head.child("acts").child("filter").child("f"), head.child("hero").child("names").child("acts").child("filter").child("f"), head.child("find").child("filter").child("f"), head.child("title").child("find").child("filter").child("f"), who.child("name").child("f"), who.child("born").child("f"), dialog.child("pick")]
+}

@@ -12,8 +12,8 @@ priv fn menus_named(lines: Vec<bleedzer.Line>, key: str) -> u64 {
 
 priv fn menus_song_menu_at(x: f32, y: f32) -> bleedzer.State {
     let s = scene("loved")
-    let .Some(p) = s.page else { assert false; return s }
-    menus_send(mut s, .Over(.Song { track: p.tracks[2].clone(), x, y }))
+    let .Some(p) = s.nav.page else { assert false; return s }
+    menus_send(mut s, .Over(.Menu { of: .Song(p.tracks[2].clone()), x, y }))
     s
 }
 
@@ -57,15 +57,15 @@ priv fn menus_by(t: model.Track, ids: [str]) -> model.Track { model.Track { arti
 
 test "the menu of a song leads to each of its artists" {
     let s = scene("loved")
-    let .Some(p) = s.page else { assert false; return }
+    let .Some(p) = s.nav.page else { assert false; return }
     let t = p.tracks[2].clone()
-    menus_send(mut s, .Over(.Song { track: menus_by(t, ["2", "", "5"]), x: 300.0, y: 100.0 }))
+    menus_send(mut s, .Over(.Menu { of: .Song(menus_by(t, ["2", "", "5"])), x: 300.0, y: 100.0 }))
     let labels = menus_labels(bleedzer.menu_lines(s))
     assert labels.contains("Go to Somebody 2") && labels.contains("Go to Somebody 5") && !labels.contains("Go to artist") && !labels.contains("Go to Somebody ")
     let at = menus_named(bleedzer.menu_lines(s), "artist1")
-    menus_send(mut s, .MenuPick { line: at, sub: false })
-    assert s.place == .Artist("5")
-    menus_send(mut s, .Over(.Song { track: menus_by(t, ["2"]), x: 300.0, y: 100.0 }))
+    menus_send(mut s, .Menu(.Pick { line: at, sub: false }))
+    assert s.view.place == .Artist("5")
+    menus_send(mut s, .Over(.Menu { of: .Song(menus_by(t, ["2"])), x: 300.0, y: 100.0 }))
     assert menus_labels(bleedzer.menu_lines(s)).contains("Go to artist")
 }
 
@@ -74,7 +74,7 @@ test "the menu of the playlists opens beside its line, and on the other side whe
     for (x, right) in at_x {
         let s = menus_song_menu_at(x, 100.0)
         let at = menus_named(bleedzer.menu_lines(s), "add")
-        menus_send(mut s, .MenuPick { line: at, sub: false })
+        menus_send(mut s, .Menu(.Pick { line: at, sub: false }))
         assert s.menu.open
         let (m, sub) = menus_rects(mut s, 1280.0, 820.0, true)
         assert sub.w > 0.0 && (if right { sub.x > m.x + m.w - 5.0 } else { sub.x + sub.w < m.x + 5.0 })
@@ -95,7 +95,7 @@ test "the keys walk a menu past what does nothing, go into the one beside and ru
     // Nothing behind answers.
     menus_input(mut s, mut w, mut sh, .Key { key: .Char { ch: 'q' }, mods: ui.Mods {} })
     menus_input(mut s, mut w, mut sh, .Key { key: .Char { ch: 's' }, mods: ui.Mods {} })
-    assert !s.queue_open && s.out.is_empty()
+    assert !s.set.queue_open && s.out.is_empty()
     for _ in 0..lines.len() {
         if s.menu.at == .Some(menus_named(lines, "add")) { break }
         menus_input(mut s, mut w, mut sh, .Key { key: .Down, mods: ui.Mods {} })
@@ -105,19 +105,19 @@ test "the keys walk a menu past what does nothing, go into the one beside and ru
     menus_input(mut s, mut w, mut sh, .Key { key: .Right, mods: ui.Mods {} })
     assert s.menu.open && s.menu.sub_at == .Some(0)
     menus_input(mut s, mut w, mut sh, .Key { key: .Left, mods: ui.Mods {} })
-    assert !s.menu.open && s.over is .Song { .. }
+    assert !s.menu.open && s.over is .Menu { of: .Song(_), .. }
     menus_input(mut s, mut w, mut sh, .Key { key: .Enter, mods: ui.Mods {} })
     assert s.menu.open
     menus_input(mut s, mut w, mut sh, .Key { key: .Escape, mods: ui.Mods {} })
-    assert !s.menu.open && s.over is .Song { .. }
+    assert !s.menu.open && s.over is .Menu { of: .Song(_), .. }
     menus_input(mut s, mut w, mut sh, .Key { key: .Escape, mods: ui.Mods {} })
     assert s.over is .Nothing
-    menus_send(mut s, .Over(.Song { track: bleedzer.pretend_page(.Loved).tracks[2].clone(), x: 300.0, y: 100.0 }))
+    menus_send(mut s, .Over(.Menu { of: .Song(bleedzer.pretend_page(.Loved).tracks[2].clone()), x: 300.0, y: 100.0 }))
     assert s.menu.at.is_none()
-    menus_send(mut s, .MenuStep(1))
-    menus_send(mut s, .MenuStep(1))
-    menus_send(mut s, .MenuRun)
-    assert s.over is .Nothing && s.out.any({ o => if o is .Deck(.PlayNext(_)) { true } else { false } })
+    menus_send(mut s, .Menu(.Step(1)))
+    menus_send(mut s, .Menu(.Step(1)))
+    menus_send(mut s, .Menu(.Run))
+    assert s.over is .Nothing && s.out.any({ o => if o is .Deck(.AddAll { tracks, next: true }) { tracks.len() == 1 } else { false } })
 }
 
 test "the menu has the focus" {
@@ -128,7 +128,7 @@ test "the menu has the focus" {
     let ctrl_k = ui.Input.Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }
     // Any key that is bound: what it says is swapped for opening the menu.
     w.input_with(mut s, ctrl_k, bleedzer.draw, { mut a, move _m, move cmds =>
-        bleedzer.on(mut a, .Over(.PageMenu { x: 300.0, y: 100.0 }), mut cmds)
+        bleedzer.on(mut a, .Over(.Menu { of: .Page, x: 300.0, y: 100.0 }), mut cmds)
         cmds
     })
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
@@ -145,7 +145,7 @@ test "the pointer highlights a line, opens the menu beside it after a rest, and 
     let .Some(add) = w.rect_of(menus_line_id("main", "add")) else { assert false; return }
     menus_input(mut s, mut w, mut sh, .Move { x: add.x + 20.0, y: add.y + 10.0 })
     assert s.menu.at == .Some(menus_named(bleedzer.menu_lines(s), "add")) && !s.menu.open
-    menus_send(mut s, .MenuDue(s.menu.waits))
+    menus_send(mut s, .Menu(.Due(s.menu.waits)))
     assert s.menu.open
     w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
@@ -155,7 +155,7 @@ test "the pointer highlights a line, opens the menu beside it after a rest, and 
     assert s.menu.sub_at == .Some(0)
     menus_input(mut s, mut w, mut sh, .Down { x, y })
     menus_input(mut s, mut w, mut sh, .Up { x, y })
-    assert s.over is .NewList && s.list_of.is_some()
+    assert s.over is .NewList && s.list.of.is_some()
 }
 
 test "several picked songs have one menu for all" {
@@ -163,25 +163,25 @@ test "several picked songs have one menu for all" {
     menus_send(mut s, .PickRow { row: 0, more: false, range: false })
     menus_send(mut s, .PickRow { row: 1, more: true, range: false })
     menus_send(mut s, .RowMenu { row: 1, x: 300.0, y: 300.0 })
-    assert s.over is .Picked { .. }
+    assert s.over is .Menu { of: .Picked, .. }
     let lines = bleedzer.menu_lines(s)
     assert lines[0].label == "Play 2 songs" && menus_labels(lines).contains("Remove from this playlist")
-    menus_send(mut s, .MenuPick { line: menus_named(lines, "love"), sub: false })
+    menus_send(mut s, .Menu(.Pick { line: menus_named(lines, "love"), sub: false }))
     assert s.over is .Nothing && s.out.any({ o => if o is .Ask(.Love { .. }) { true } else { false } })
 }
 
 test "cards, the sidebar and the queue offer what can be done with them" {
     let s = scene("home")
-    menus_send(mut s, .Over(.Card { card: model.Card { place: .Album("1"), title: "An album" }, x: 300.0, y: 300.0 }))
+    menus_send(mut s, .Over(.Menu { of: .Card(model.Card { place: .Album("1"), title: "An album" }), x: 300.0, y: 300.0 }))
     let lines = bleedzer.menu_lines(s)
     assert menus_labels(lines).contains("Shuffle play") && !menus_labels(lines).contains("Add to queue")
-    menus_send(mut s, .MenuPick { line: menus_named(lines, "shuffle"), sub: false })
-    assert s.shuffle_here && s.play_here == .Some(.Album("1"))
-    menus_send(mut s, .Over(.ListMenu { id: "0", name: "Night driving", mine: true, x: 100.0, y: 300.0 }))
+    menus_send(mut s, .Menu(.Pick { line: menus_named(lines, "shuffle"), sub: false }))
+    assert s.nav.shuffle_here && s.nav.play_here == .Some(.Album("1"))
+    menus_send(mut s, .Over(.Menu { of: .List { id: "0", name: "Night driving", mine: true }, x: 100.0, y: 300.0 }))
     assert menus_labels(bleedzer.menu_lines(s)).contains("Delete playlist")
-    menus_send(mut s, .Over(.PinMenu { place: .Flow, x: 100.0, y: 300.0 }))
+    menus_send(mut s, .Over(.Menu { of: .Pin(.Flow), x: 100.0, y: 300.0 }))
     assert menus_labels(bleedzer.menu_lines(s)).contains("Unpin from sidebar")
-    menus_send(mut s, .Over(.Queued { row: 5, x: 900.0, y: 300.0 }))
+    menus_send(mut s, .Over(.Menu { of: .Queued(5), x: 900.0, y: 300.0 }))
     let lines = bleedzer.menu_lines(s)
     assert menus_labels(lines).contains("Play now") && menus_labels(lines).contains("Remove from queue")
 }

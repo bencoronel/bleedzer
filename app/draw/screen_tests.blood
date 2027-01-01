@@ -5,25 +5,25 @@ fn scene(name: str) -> bleedzer.State {
     // The same place while its page is on its way.
     if name.starts_with("wait_") {
         let s = scene(name[5..].clone())
-        s.page = .None
-        s.loading = true
+        s.nav.page = .None
+        s.nav.loading = true
         s.refilter()
         return s
     }
     let s = bleedzer.State {}
     s.tray = true
-    if name == "waiting" { s.waiting = true }
-    if name == "offline" { s.again = true; s.why = "No connection to Deezer." }
+    if name == "waiting" { s.entry.waiting = true }
+    if name == "offline" { s.entry.again = true; s.entry.why = "No connection to Deezer." }
     if name == "signin" || name == "waiting" || name == "offline" { return s }
-    s.place = match name {
+    s.view.place = match name {
         "search" => .Search("beacon"), "picked" | "carrying" | "pickedqueue" => .Playlist("0"), "nothing" => .Search("nothing"), "album" | "albummenu" | "scrolled" | "guestscrolled" => .Album("1"), "person" => .Profile("77"), "artist" => .Artist("2"), "playlist" | "narrow" | "sidedrag" | "listmenu" | "editlist" | "deletelist" | "removemenu" => .Playlist("0")
         "loved" | "lovedqueue" | "scrolledloved" | "submenu" | "queuemenu" | "cardmenu" | "pickedmenu" | "keys" => .Loved, "scrolledshow" => .Show("1"), "albumqueue" => .Album("1"), "historyqueue" => .History, "tastequeue" => .Taste { artists: false, out: false }, "mequeue" => .Profile(""), "settingsqueue" => .Account, "artistqueue" => .Artist("2"), "playlistsqueue" => .Playlists, "searchsongs" => .Search("beacon"), "explorequeue" => .Channel("channels/explore"), "albums" => .Albums, "artists" => .Artists, "playlists" | "newlist" => .Playlists, "podcasts" => .Podcasts, "show" | "showmenu" => .Show("1"), "sorted" => .Loved, "explore" => .Channel("channels/explore"), "menu" => .Loved, "history" => .History, "settings" | "options" | "guestsettings" | "settingserror" | "country" | "dropdevice" => .Account, "me" => .Profile(""), "taste" => .Taste { artists: false, out: false }, "tasteout" => .Taste { artists: false, out: true }, "tasteartists" => .Taste { artists: true, out: false }, _ => .Home
     }
-    if s.place is .Search(q) { s.search = q.clone() }
+    if s.view.place is .Search(q) { s.search = q.clone() }
     if name == "guest" || name == "preview" {
         s.screen = .Main
-        s.place = .Album("3")
-        s.page = .Some(bleedzer.pretend_page(.Album("3")))
+        s.view.place = .Album("3")
+        s.nav.page = .Some(bleedzer.pretend_page(.Album("3")))
     } else {
         if name == "guestsettings" { bleedzer.on(mut s, .Nav(.Account), mut ui.Cmds.new()) } else { s.hear(.SignedIn(bleedzer.pretend_account())) }
         answer_all(mut s)
@@ -32,55 +32,55 @@ fn scene(name: str) -> bleedzer.State {
         s.pretend_answer(.Deck(.Play { tracks: bleedzer.pretend_page(.Loved).tracks.slice(0, 40), at: 2, from: .Some(.Loved), total: 40 }))
         s.playing.at_ms = 58000
     }
-    if name == "drag" || name.contains("queue") { s.queue_open = true }
-    if name == "undo" || name == "undopicked" { s.volume_moving = true }
-    if name == "folded" { s.folded = true }
-    if name == "scrolled" { s.scroll = 700.0; s.back = [bleedzer.Left {}] }
-    if name == "narrow" { s.queue_open = true; s.scroll = 700.0 }
-    if name == "sidedrag" { s.drag = .Some(bleedzer.Drag { row: 3, x: 100.0, y: 620.0 }); s.side_held = true }
-    if name == "shut" { s.shut_quick = true }
+    if name == "drag" || name.contains("queue") { s.set.queue_open = true }
+    if name == "undo" || name == "undopicked" { s.bar.volume_moving = true }
+    if name == "folded" { s.set.folded = true }
+    if name == "scrolled" { s.view.scroll = 700.0; s.nav.back = [bleedzer.PageView {}] }
+    if name == "narrow" { s.set.queue_open = true; s.view.scroll = 700.0 }
+    if name == "sidedrag" { s.nav.drag = .Some(bleedzer.Drag { row: 3, x: 100.0, y: 620.0 }); s.side.held = true }
+    if name == "shut" { s.set.shut_quick = true }
     let over: bleedzer.Over = match name {
-        "audio" => .Audio, "profile" => .Profile, "newlist" => .NewList, "quick" => .Quick, "bell" => .Bell, "pinmenu" => .PinMenu { place: .Flow, x: 209.0, y: 400.0 }, "theme" => .Theme
-        "menu" => .Song { track: bleedzer.pretend_page(.Loved).tracks[2].clone(), x: 700.0, y: 560.0 }
-        "addto" => .AddTo { what: .Song(bleedzer.pretend_page(.Loved).tracks[2].clone()), x: 0.0, y: 0.0 }
+        "audio" => .Audio, "profile" => .Profile, "newlist" => .NewList, "quick" => .Quick, "bell" => .Bell, "pinmenu" => .Menu { of: .Pin(.Flow), x: 209.0, y: 400.0 }, "theme" => .Theme
+        "menu" => .Menu { of: .Song(bleedzer.pretend_page(.Loved).tracks[2].clone()), x: 700.0, y: 560.0 }
+        "addto" => .Menu { of: .AddTo(.Song(bleedzer.pretend_page(.Loved).tracks[2].clone())), x: 0.0, y: 0.0 }
         "keys" => .Keys
-        "listmenu" | "albummenu" | "showmenu" => .PageMenu { x: 540.0, y: 400.0 }
+        "listmenu" | "albummenu" | "showmenu" => .Menu { of: .Page, x: 540.0, y: 400.0 }
         "country" => .Pick { country: true }
         "options" => .Options { of: .Quality, x: 829.0, y: 350.0 }
         "dropdevice" => .DropDevice { id: "1", name: "Pixel - Android" }
         "deletelist" => .DeleteList { id: "0", name: "Night driving" }
-        "removemenu" => .Song { track: bleedzer.pretend_page(.Playlist("0")).tracks[2].clone(), x: 700.0, y: 300.0 }
+        "removemenu" => .Menu { of: .Song(bleedzer.pretend_page(.Playlist("0")).tracks[2].clone()), x: 700.0, y: 300.0 }
         _ => .Nothing
     }
     bleedzer.on(mut s, .Over(over), mut ui.Cmds.new())
-    if name == "quick" { bleedzer.on(mut s, .Pin(s.quick_cards()[1].clone()), mut ui.Cmds.new()) }
+    if name == "quick" { bleedzer.on(mut s, .Side(.Pin(s.quick_cards()[1].clone())), mut ui.Cmds.new()) }
     if name == "sorted" { bleedzer.on(mut s, .Sort(.Artist), mut ui.Cmds.new()) }
     if name == "submenu" {
         let track = bleedzer.pretend_page(.Loved).tracks[2].clone()
-        bleedzer.on(mut s, .Over(.Song { track, x: 620.0, y: 250.0 }), mut ui.Cmds.new())
-        for _ in 0..7 { bleedzer.on(mut s, .MenuStep(1), mut ui.Cmds.new()) }
-        bleedzer.on(mut s, .MenuSide(true), mut ui.Cmds.new())
+        bleedzer.on(mut s, .Over(.Menu { of: .Song(track), x: 620.0, y: 250.0 }), mut ui.Cmds.new())
+        for _ in 0..7 { bleedzer.on(mut s, .Menu(.Step(1)), mut ui.Cmds.new()) }
+        bleedzer.on(mut s, .Menu(.Side(true)), mut ui.Cmds.new())
     }
-    if name == "queuemenu" { s.queue_open = true; bleedzer.on(mut s, .Over(.Queued { row: 5, x: 1200.0, y: 300.0 }), mut ui.Cmds.new()) }
-    if name == "cardmenu" { bleedzer.on(mut s, .Over(.Card { card: model.Card { place: .Album("1"), title: "An album" }, x: 500.0, y: 500.0 }), mut ui.Cmds.new()) }
-    if name == "pickedmenu" { s.picked = [0, 1, 2]; bleedzer.on(mut s, .Over(.Picked { x: 500.0, y: 300.0 }), mut ui.Cmds.new()) }
-    if name == "drag" { s.drag = .Some(bleedzer.Drag { row: 3, x: 600.0, y: 520.0, queue: true }) }
-    if name == "volume" || name == "muted" { s.volume_held = true }
-    if name == "muted" { bleedzer.on(mut s, .Mute, mut ui.Cmds.new()) }
-    if name == "editlist" { bleedzer.on(mut s, .EditList, mut ui.Cmds.new()) }
-    if name == "words" { bleedzer.on(mut s, .Show(.Words), mut ui.Cmds.new()) }
+    if name == "queuemenu" { s.set.queue_open = true; bleedzer.on(mut s, .Over(.Menu { of: .Queued(5), x: 1200.0, y: 300.0 }), mut ui.Cmds.new()) }
+    if name == "cardmenu" { bleedzer.on(mut s, .Over(.Menu { of: .Card(model.Card { place: .Album("1"), title: "An album" }), x: 500.0, y: 500.0 }), mut ui.Cmds.new()) }
+    if name == "pickedmenu" { s.nav.picked = [0, 1, 2]; bleedzer.on(mut s, .Over(.Menu { of: .Picked, x: 500.0, y: 300.0 }), mut ui.Cmds.new()) }
+    if name == "drag" { s.nav.drag = .Some(bleedzer.Drag { row: 3, x: 600.0, y: 520.0, queue: true }) }
+    if name == "volume" || name == "muted" { s.bar.volume_held = true }
+    if name == "muted" { bleedzer.on(mut s, .Bar(.Mute), mut ui.Cmds.new()) }
+    if name == "editlist" { bleedzer.on(mut s, .List(.Edit), mut ui.Cmds.new()) }
+    if name == "words" { bleedzer.on(mut s, .Words(.Toggle), mut ui.Cmds.new()) }
     if name == "suggest" { bleedzer.on(mut s, .SearchTyped("beacon"), mut ui.Cmds.new()) }
     if name == "picked" || name == "carrying" || name == "pickedqueue" { for i in [1u64, 2, 4] { bleedzer.on(mut s, .PickRow { row: i, more: true, range: false }, mut ui.Cmds.new()) } }
     if name == "carrying" { bleedzer.on(mut s, .Drag { row: 2, x: 420.0, y: 330.0, queue: false }, mut ui.Cmds.new()) }
     answer_all(mut s)
-    if name == "scrolledloved" || name == "scrolledshow" { s.scroll = 500.0 }
-    if name == "searchsongs" { s.tab = 1 }
+    if name == "scrolledloved" || name == "scrolledshow" { s.view.scroll = 500.0 }
+    if name == "searchsongs" { s.view.tab = 1 }
     if name == "toast" { s.say("Added to queue") }
-    if name == "undo" || name == "undopicked" { s.picked = if name == "undopicked" { [0, 1] } else { [] }; s.undo = .Some(.Hearts([])); s.say("Removed from Favorites") }
-    if name == "settingserror" { s.tab = 1 }
-    if name == "settingserror" || name == "error" { s.page = .None; s.error = "No connection to Deezer." }
-    if name == "loading" { s.page = .None; s.loading = true }
-    if name == "empty" { s.page = .Some(model.Page { place: s.place.clone(), title: "New playlist" }) }
+    if name == "undo" || name == "undopicked" { s.nav.picked = if name == "undopicked" { [0, 1] } else { [] }; s.nav.undo = .Some(.Hearts([])); s.say("Removed from Favorites") }
+    if name == "settingserror" { s.view.tab = 1 }
+    if name == "settingserror" || name == "error" { s.nav.page = .None; s.nav.error = "No connection to Deezer." }
+    if name == "loading" { s.nav.page = .None; s.nav.loading = true }
+    if name == "empty" { s.nav.page = .Some(model.Page { place: s.view.place.clone(), title: "New playlist" }) }
     s
 }
 
@@ -114,7 +114,7 @@ fn press(mut s: bleedzer.State, key: ui.KeyIn, mods: ui.Mods, into: Option<ui.Id
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
     if into is .Some(id) {
         let .Some(r) = w.rect_of(id) else { assert false; return }
-        for ev in [ui.Input.Down { x: r.x + 8.0, y: r.y + 8.0 }, ui.Input.Up { x: r.x + 8.0, y: r.y + 8.0 }] {
+        for ev in [ui.Input.Down { x: r.x + r.w / 2.0, y: r.y + 8.0 }, ui.Input.Up { x: r.x + r.w / 2.0, y: r.y + 8.0 }] {
             w.input_with(mut s, ev, bleedzer.draw, { mut a, move m, move cmds =>
                 bleedzer.on(mut a, move m, mut cmds)
                 cmds
@@ -132,13 +132,13 @@ fn press(mut s: bleedzer.State, key: ui.KeyIn, mods: ui.Mods, into: Option<ui.Id
 test "shortcuts work, and not while a field is being typed in" {
     let s = scene("home")
     press(mut s, .Char { ch: 'q' }, ui.Mods {}, .None)
-    assert s.queue_open
+    assert s.set.queue_open
     press(mut s, .Char { ch: 'q' }, ui.Mods {}, .None)
-    assert !s.queue_open
+    assert !s.set.queue_open
     for key in [ui.KeyIn.Space, ui.KeyIn.Left, ui.KeyIn.Char { ch: 'l' }] {
         press(mut s, key, ui.Mods {}, .Some(bleedzer.search_id()))
     }
-    assert s.panel == .Closed && s.out.is_empty()
+    assert !s.words.open && s.out.is_empty()
     press(mut s, .Left, ui.Mods { cmd: true }, .Some(bleedzer.search_id()))
     assert s.out.is_empty()
 }
@@ -194,7 +194,7 @@ test "the dots of a song open its menu beside them" {
         })
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
     }
-    let .AddTo { x, y, .. } = s.over else { assert false; return }
+    let .Menu { of: .AddTo(_), x, y } = s.over else { assert false; return }
     assert x == r.x && y == r.y + 32.0
     // Again without moving the pointer, which is still over the button.
     bleedzer.on(mut s, .Over(.Nothing), mut ui.Cmds.new())
@@ -206,7 +206,7 @@ test "the dots of a song open its menu beside them" {
         })
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
     }
-    let .AddTo { x, y, .. } = s.over else { assert false; return }
+    let .Menu { of: .AddTo(_), x, y } = s.over else { assert false; return }
     assert x == r.x && y == r.y + 32.0
 }
 
@@ -214,14 +214,14 @@ test "a press on a line of the words takes the song there, except in a preview" 
     for preview in [false, true] {
         let s = scene("words")
         s.playing.preview = preview
-        let .Some(.Timed(lines)) = s.lyrics else { assert false; return }
+        let .Some(.Timed(lines)) = s.words.lyrics else { assert false; return }
         let before = s.playing.at_ms
         let next = bleedzer.verse_at(lines, before) + 1
         let want = lines[next].ms
         let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 820.0)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
-        let line = ui.key("root").child("all").child("full").child("body").child("words").index(next)
+        let line = ui.key("root").child("all").child("top").child("full").child("body").child("words").child("lines").index(next + 1)
         let .Some(r) = w.rect_of(line) else { assert false; return }
         for ev in [ui.Input.Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, ui.Input.Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }] {
             w.input_with(mut s, ev, bleedzer.draw, { mut a, move m, move cmds =>
@@ -249,7 +249,7 @@ test "each tab of the settings shows its own, and trying again stays in it" {
     }
     bleedzer.on(mut s, .Tab(1), mut ui.Cmds.new())
     bleedzer.on(mut s, .Retry, mut ui.Cmds.new())
-    assert s.tab == 1 && s.place == .Account
+    assert s.view.tab == 1 && s.view.place == .Account
 }
 
 test "a selector opens under itself, and choosing sets and closes it" {
@@ -274,7 +274,7 @@ test "a selector opens under itself, and choosing sets and closes it" {
         press_at(mut s, mut w, line)
         assert s.over is .Nothing
     }
-    assert s.quality == .Mp3_320 && s.curve_own
+    assert s.set.quality == .Mp3_320 && s.curve.own
     w.invalidate()
     for _ in 0..2 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw) }
     assert w.focused() == bleedzer.curve_id()
@@ -291,11 +291,72 @@ priv fn press_at(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, r: ui.Rec
     }
 }
 
+test "the first line is at the top, the sung one goes down to the middle and stays there, until the wheel takes the words elsewhere, and again once they are left alone" {
+    for at in [0u64, 58000, 117000] {
+        let s = scene("words")
+        s.playing.at_ms = at
+        let lines = [model.Verse { ms: i * 9000, words: "la $i" } for i in 0u64..14]
+        s.words.lyrics = .Some(.Timed(lines.clone()))
+        let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 820.0)
+        w.prefer(.Reduced)
+        let sh = ui.FakeShell {}
+        let list = ui.key("root").child("all").child("top").child("full").child("body").child("words").child("lines")
+        let row = list.index(bleedzer.verse_at(lines, at) + 1)
+        let middle = (820.0 - bleedzer.BAR_H) / 2.0
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+        let .Some(r) = w.rect_of(row.child("t0")) else { assert false; return }
+        assert if at == 0 { r.y == bleedzer.WORDS_TOP } else { (r.y + r.h / 2.0 - middle).abs() < 2.0 }
+        let by: f32 = if at == 0 { 150.0 } else { -150.0 }
+        w.input_with(mut s, .Wheel { x: 900.0, y: 300.0, dx: 0.0, dy: by }, bleedzer.draw, { mut a, move m, move cmds =>
+            bleedzer.on(mut a, move m, mut cmds)
+            cmds
+        })
+        assert s.words.free
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+        let .Some(away) = w.rect_of(row.child("t0")) else { assert false; return }
+        assert (away.y + by - r.y).abs() < 2.0
+        // An older wait does not bring them back.
+        bleedzer.on(mut s, .Words(.Back(s.words.moves - 1)), mut ui.Cmds.new())
+        assert s.words.free
+        bleedzer.on(mut s, .Words(.Back(s.words.moves)), mut ui.Cmds.new())
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+        let .Some(back) = w.rect_of(row.child("t0")) else { assert false; return }
+        assert (back.y - r.y).abs() < 2.0
+    }
+}
+
+test "a long line of the words takes the lines it needs, in any language" {
+    for text in ["and nobody asks about you when the night is so cold and the harbour lights go out again", "\u{6d77}\u{306e}\u{5149}\u{304c}\u{6d88}\u{3048}\u{3066}\u{3082}\u{79c1}\u{306f}\u{307e}\u{3060}\u{3053}\u{3053}\u{306b}\u{3044}\u{308b}\u{6d77}\u{306e}\u{5149}\u{304c}\u{6d88}\u{3048}\u{3066}\u{3082}\u{79c1}\u{306f}\u{307e}\u{3060}\u{3053}\u{3053}\u{306b}\u{3044}\u{308b}\u{6d77}\u{306e}\u{5149}\u{304c}\u{6d88}\u{3048}\u{3066}\u{3082}"] {
+        let s = scene("words")
+        s.width = 960.0
+        s.height = 620.0
+        s.words.lyrics = .Some(.Timed([model.Verse { ms: 0, words: text.clone() }, model.Verse { ms: 90000, words: "x" }]))
+        let w = ui.Scene.open<bleedzer.Msg>(1024, 960.0, 620.0)
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
+        let list = ui.key("root").child("all").child("top").child("full").child("body").child("words").child("lines")
+        let (.Some(a), .Some(b), .Some(next)) = (w.rect_of(list.index(1).child("t0")), w.rect_of(list.index(1).child("t1")), w.rect_of(list.index(2))) else { assert false; return }
+        assert a.y + a.h <= b.y + 0.5 && b.y + b.h < next.y
+    }
+}
+
+test "the microphone of the bar is there for songs with words, and to close their page" {
+    let mic = ui.key("root").child("all").child("bar").child("tools").child("lyrics")
+    for (words, open, there) in [(model.Lyrics.Missing, false, false), (.Missing, true, true), (.Plain("x"), false, true), (bleedzer.pretend_words(), false, true)] {
+        let s = scene("words")
+        s.words.lyrics = .Some(words.clone())
+        s.words.open = open
+        let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 820.0)
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
+        assert w.rect_of(mic).is_some() == there
+    }
+}
+
 test "lyrics without times scroll to their last line" {
     let s = scene("words")
     s.width = 1280.0
     s.height = 620.0
-    s.lyrics = .Some(.Plain(std.text.join(["one line" for _ in 0..60], "\n")))
+    s.words.lyrics = .Some(.Plain(std.text.join(["one line" for _ in 0..60], "\n")))
     let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 620.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
@@ -303,7 +364,7 @@ test "lyrics without times scroll to their last line" {
         bleedzer.on(mut a, move m, mut cmds)
         cmds
     })
-    assert s.moving && s.words_scroll > 0.0 && s.words_scroll == s.words_view().1
+    assert s.moving && s.words.scroll > 0.0 && s.words.scroll == s.words.most
 }
 
 test "the wheel scrolls the lists" {
@@ -316,7 +377,7 @@ test "the wheel scrolls the lists" {
         w.prefer(.Reduced)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
-        let before = s.scroll + s.queue_scroll
+        let before = s.view.scroll + s.queue_scroll
         // The pointer comes before it turns, which is how a page of sections is measured.
         for ev in [ui.Input.Move { x: 900.0, y: 400.0 }] {
             w.input_with(mut s, ev, bleedzer.draw, { mut a, move m, move cmds =>
@@ -329,7 +390,7 @@ test "the wheel scrolls the lists" {
             bleedzer.on(mut a, move m, mut cmds)
             cmds
         })
-        let once = s.scroll + s.queue_scroll
+        let once = s.view.scroll + s.queue_scroll
         assert once > before && s.moving
         // Again with the bar over it, and as far as it goes.
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
@@ -337,7 +398,7 @@ test "the wheel scrolls the lists" {
             bleedzer.on(mut a, move m, mut cmds)
             cmds
         })
-        assert s.scroll + s.queue_scroll > once
+        assert s.view.scroll + s.queue_scroll > once
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
         for key in ["shelves", "account"] {
             let page = ui.key("root").child("all").child("top").child("main").child(key).child("list")
@@ -368,7 +429,7 @@ test "the sidebar scrolls as far as its last playlist, under a heading that stay
         })
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
         let (.Some(box), .Some(pin), .Some(mine)) = (w.rect_of(list), w.rect_of(list.child("pin")), w.rect_of(list.child("mine"))) else { assert false; return }
-        assert s.side_moving && pin.y == box.y && box.h == s.side_view().0
+        assert s.side.moving && pin.y == box.y && box.h == s.side_view().0
         assert (mine.y + mine.h == box.y + box.h) == end
     }
 }
@@ -391,7 +452,7 @@ test "suggestions leave the focus in the search field, and Escape closes only th
         bleedzer.on(mut a, move m, mut cmds)
         cmds
     })
-    assert s.suggestions.is_empty() && s.place == .Album("1")
+    assert s.suggestions.is_empty() && s.view.place == .Album("1")
 }
 
 /// The pointer over the middle of what `id` names.
@@ -423,6 +484,10 @@ test "the pointer is a hand over buttons, a bar over fields and an arrow elsewhe
     assert pointer_at("newlist", sheet.child("in").child("name")) == .Some(.Text)
     let settings = main.child("account").child("list").child("all").child("in")
     assert pointer_at("settings", settings.child("sound").child("name")) == .Some(.Default)
+    // A song, where it can be picked or played.
+    for name in ["album", "loved", "playlist"] { assert pointer_at(name, bleedzer.page_row_id(scene(name), 1).child("t")) == .Some(.Pointer) }
+    assert pointer_at("albumqueue", bleedzer.now_id().child("t")) == .Some(.Pointer)
+    assert pointer_at("albumqueue", bleedzer.grip_id(scene("albumqueue").next_row()).child("t")) == .Some(.Pointer)
     // What takes the wheel is no button.
     let side = root.child("all").child("top").child("side")
     assert pointer_at("home", side.child("top").child("logo").child("t")) == .Some(.Default)
@@ -430,7 +495,7 @@ test "the pointer is a hand over buttons, a bar over fields and an arrow elsewhe
     assert pointer_at("explore", main.child("shelves").child("list").child("all").child("top")) == .Some(.Default)
     // Further down than the window shows, so only that the ids are those of the fields.
     let s = scene("settings")
-    bleedzer.on(mut s, .CurveOwn, mut ui.Cmds.new())
+    bleedzer.on(mut s, .Settings(.CurveOwn), mut ui.Cmds.new())
     let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 820.0)
     let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, bleedzer.draw)
     assert w.rect_of(bleedzer.curve_id()).is_some()
@@ -457,7 +522,7 @@ test "typing goes on in the search field while suggestions show, and a press out
         for _ in 0..3 { w.invalidate(); let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw) }
         if i > 2 && i < 6 { assert w.focused() == bleedzer.search_id() && !s.suggestions.is_empty() }
     }
-    assert s.search == "faro" && s.suggestions.is_empty() && s.place == .Home
+    assert s.search == "faro" && s.suggestions.is_empty() && s.view.place == .Home
 }
 
 test "under the pointer a quick row shows its label, its player and its dots, and a section folds by its name" {
@@ -484,7 +549,7 @@ test "under the pointer a quick row shows its label, its player and its dots, an
         })
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
     }
-    assert s.shut_quick && w.rect_of(row).is_none()
+    assert s.set.shut_quick && w.rect_of(row).is_none()
 }
 
 test "what has just happened shows over the queue and the lyrics, and takes neither the focus nor the presses" {
@@ -498,6 +563,22 @@ test "what has just happened shows over the queue and the lyrics, and takes neit
     let s = scene("home")
     s.say("Added to queue")
     press(mut s, .Char { ch: 'x' }, ui.Mods {}, .Some(bleedzer.search_id()))
+}
+
+test "the menus of the account and the bell open under their buttons, also beside the queue" {
+    for (over, button) in [(bleedzer.Over.Profile, "me"), (bleedzer.Over.Bell, "bell")] {
+        for open in [false, true] {
+            let s = scene("home")
+            s.set.queue_open = open
+            s.over = over.clone()
+            let w = ui.Scene.open<bleedzer.Msg>(1024, 1280.0, 820.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
+            let at = ui.key("root").child("all").child("top").child("main").child("strip").child(button)
+            let (.Some(b), .Some(m)) = (w.rect_of(at), w.rect_of(ui.key("root").child("over").child("sheet"))) else { assert false; return }
+            assert m.x < b.x && m.x + m.w > b.x + b.w && m.x + m.w <= 1280.0 - s.queue_w() && m.y >= b.y + b.h
+        }
+    }
 }
 
 test "a button says its name once the pointer rests on it, inside the window, and not after a press" {
@@ -546,7 +627,7 @@ test "a row of the queue is dragged, and moved with Alt and the arrows" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
     }
     answer_all(mut s)
-    assert s.drag.is_none() && s.queue[5].title == title
+    assert s.nav.drag.is_none() && s.queue[5].title == title
     let next = s.queue[3].title.clone()
     press(mut s, .Down, ui.Mods { opt: true }, .Some(bleedzer.grip_id(3)))
     answer_all(mut s)
@@ -570,7 +651,7 @@ test "the name under an album leads to its artist" {
                 cmds
             })
         }
-        found = s.place is .Artist(_)
+        found = s.view.place is .Artist(_)
     }
     assert found
 }
@@ -597,8 +678,8 @@ test "a page glides to where the wheel sends it, and gets there" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
         ys.push(w.rect_of(all).map { move r => r.y } ?? 0.0)
     }
-    assert ys[2] < from && ys[2] > from - s.scroll
-    assert (ys[59] - (from - s.scroll)).abs() < 0.5
+    assert ys[2] < from && ys[2] > from - s.view.scroll
+    assert (ys[59] - (from - s.view.scroll)).abs() < 0.5
 }
 
 test "a playlist is deleted from its row in the sidebar, once it is confirmed" {
@@ -629,7 +710,7 @@ test "a playlist is deleted from its row in the sidebar, once it is confirmed" {
     assert s.over is .Nothing && s.out.any({ o => if o is .Ask(.DeletePlaylist(id)) { id == "0" } else { false } })
 }
 
-fn ids_of(s: bleedzer.State) -> Vec<str> { if s.page is .Some(p) { [t.id.clone() for t in p.tracks] } else { [] } }
+fn ids_of(s: bleedzer.State) -> Vec<str> { if s.nav.page is .Some(p) { [t.id.clone() for t in p.tracks] } else { [] } }
 
 /// Presses on `id`, goes down by `by` in small steps, stays there for `wait` frames and lets go.
 fn drag_by(mut s: bleedzer.State, id: ui.Id, by: f32, wait: u64) {
@@ -658,7 +739,7 @@ test "a song of the queue is dragged by any part of its row, and one press does 
     let title = s.queue[3].title.clone()
     drag_by(mut s, list.index(4).child("t"), 112.0, 0)
     answer_all(mut s)
-    assert s.drag.is_none() && s.queue[5].title == title
+    assert s.nav.drag.is_none() && s.queue[5].title == title
     drag_by(mut s, list.index(4).child("t"), 2.0, 0)
     assert s.out.is_empty()
 }
@@ -671,11 +752,11 @@ test "a song of one's own playlist is dragged to another place, and Deezer is to
     drag_by(mut s, list.index(1).child("t"), 112.0, 0)
     let now = ids_of(s)
     assert now.len() == ids.len() && now[0] == ids[1] && now[1] == ids[2] && now[2] == ids[0] && now[3] == ids[3]
-    assert s.unsettled == 1 && s.out.any({ o => if o is .Ask(.MoveSongs { playlist, moves }) { playlist == "0" && moves == [(ids[0].clone(), ids[2].clone())] } else { false } })
+    assert s.nav.unsettled == 1 && s.out.any({ o => if o is .Ask(.MoveSongs { playlist, moves }) { playlist == "0" && moves == [(ids[0].clone(), ids[2].clone())] } else { false } })
     answer_all(mut s)
-    assert s.unsettled == 0
+    assert s.nav.unsettled == 0
     drag_by(mut s, list.index(2).child("t"), 2.0, 0)
-    assert s.picked == [1] && !plays(s)
+    assert s.nav.picked == [1] && !plays(s)
     answer_all(mut s)
     press(mut s, .Up, ui.Mods {}, .Some(bleedzer.page_grip_id(2)))
     assert s.out.any({ o => if o is .Ask(.MoveSongs { moves, .. }) { moves == [(ids[0].clone(), ids[1].clone())] } else { false } })
@@ -693,7 +774,7 @@ test "held at the edge, the list goes on under a dragged song, however far it ca
     answer_all(mut s)
     let at: u64 = 0
     for i in 0..s.queue.len() { if s.queue[i].title == title && i > 14 { at = i } }
-    assert at > 14 && s.drag.is_none()
+    assert at > 14 && s.nav.drag.is_none()
 }
 
 test "the rows make room where a dragged song would land" {
@@ -712,7 +793,7 @@ test "the rows make room where a dragged song would land" {
         let ys: Vec<f32> = [w.rect_of(list.index(base + i + 1)).map { move r => r.y } ?? -1.0 for i in 0..5]
         assert ys[4] > ys[0]
         for (row, to, order) in [(1u64, 3u64, [0u64, 2, 3, 1, 4]), (3u64, 0u64, [3u64, 0, 1, 2, 4]), (2u64, 2u64, [0u64, 1, 2, 3, 4])] {
-            s.drag = .Some(bleedzer.Drag { row: base + row, x: 600.0, y: ys[to] + 20.0, queue: name == "queue" })
+            s.nav.drag = .Some(bleedzer.Drag { row: base + row, x: 600.0, y: ys[to] + 20.0, queue: name == "queue" })
             w.invalidate()
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, bleedzer.draw)
             for i in 0..5 { assert ((w.rect_of(list.index(base + order[i] + 1)).map { move r => r.y } ?? -1.0) - ys[i]).abs() < 0.5 }
@@ -721,15 +802,15 @@ test "the rows make room where a dragged song would land" {
 }
 
 test "closing the queue lets go of the row that was being dragged" {
-    for close in [bleedzer.Msg.Escape, .ShowQueue, .Show(.Words)] {
+    for close in [bleedzer.Msg.Escape, .ShowQueue, .Words(.Toggle)] {
         // Behind it is a playlist much shorter than the row's number.
         let s = scene("playlist")
         s.pretend_answer(.Deck(.Play { tracks: bleedzer.pretend_page(.Loved).tracks.slice(0, 200), at: 2, from: .Some(.Loved), total: 200 }))
-        s.queue_open = true
+        s.set.queue_open = true
         bleedzer.on(mut s, .Drag { row: 150, x: 600.0, y: 600.0, queue: true }, mut ui.Cmds.new())
         assert frame(s) > 0
         bleedzer.on(mut s, close.clone(), mut ui.Cmds.new())
-        assert s.drag.is_none() && frame(s) > 0
+        assert s.nav.drag.is_none() && frame(s) > 0
     }
 }
 
@@ -747,7 +828,8 @@ fn mouse(mut s: bleedzer.State, mut w: ui.Scene<bleedzer.Msg>, mut sh: ui.FakeSh
             .On { msg } => {
                 let sink = ui.dispatch_prepare(mut w)
                 bleedzer.on(mut s, move msg, mut sink)
-                ui.dispatch_commit(mut w, move sink)
+                ui.dispatch_enqueue(mut w, move sink)
+                ui.start_refresh_draft(mut w)
                 pump = .Draw
             }
         }
@@ -778,33 +860,33 @@ priv fn row_acts(name: str, own: bool) {
     mouse(mut s, mut w, mut sh, .Move { x, y }, 0, .Left, none, 1000)
     mouse(mut s, mut w, mut sh, .Down { x, y }, 1, .Left, none, 1010)
     mouse(mut s, mut w, mut sh, .Up { x, y }, 1, .Left, none, 1050)
-    assert s.picked == [0] && !plays(s)
+    assert s.nav.picked == [0] && !plays(s)
     // The second one, soon after, plays.
     mouse(mut s, mut w, mut sh, .Down { x, y }, 2, .Left, none, 1200)
     mouse(mut s, mut w, mut sh, .Up { x, y }, 2, .Left, none, 1240)
-    assert plays(s) && s.drag.is_none()
+    assert plays(s) && s.nav.drag.is_none()
     answer_all(mut s)
     // Two slow ones do not.
     mouse(mut s, mut w, mut sh, .Down { x, y }, 3, .Left, none, 3000)
     mouse(mut s, mut w, mut sh, .Up { x, y }, 3, .Left, none, 3040)
     mouse(mut s, mut w, mut sh, .Down { x, y }, 4, .Left, none, 4000)
     mouse(mut s, mut w, mut sh, .Up { x, y }, 4, .Left, none, 4040)
-    assert !plays(s) && s.picked == [0]
+    assert !plays(s) && s.nav.picked == [0]
     // Shift picks up to there, and Ctrl takes one out.
     let (x2, y2) = at[2]
     mouse(mut s, mut w, mut sh, .Down { x: x2, y: y2 }, 5, .Left, ui.Mods { shift: true }, 6000)
     mouse(mut s, mut w, mut sh, .Up { x: x2, y: y2 }, 5, .Left, ui.Mods { shift: true }, 6040)
-    assert s.picked == [0, 1, 2]
+    assert s.nav.picked == [0, 1, 2]
     let (x1, y1) = at[1]
     mouse(mut s, mut w, mut sh, .Down { x: x1, y: y1 }, 6, .Left, ui.Mods { cmd: true }, 7000)
     mouse(mut s, mut w, mut sh, .Up { x: x1, y: y1 }, 6, .Left, ui.Mods { cmd: true }, 7040)
-    assert s.picked == [0, 2]
+    assert s.nav.picked == [0, 2]
     // The right button opens the menu at the pointer, and keeps what is picked.
     mouse(mut s, mut w, mut sh, .Down { x: x2, y: y2 }, 7, .Right, none, 8000)
     mouse(mut s, mut w, mut sh, .Up { x: x2, y: y2 }, 7, .Right, none, 8040)
-    assert s.picked == [0, 2]
-    let .Some(p) = s.page else { assert false; return }
-    assert if s.over is .Picked { x: mx, y: my } { (mx - x2).abs() < 1.0 && (my - y2).abs() < 1.0 } else { false }
+    assert s.nav.picked == [0, 2]
+    let .Some(p) = s.nav.page else { assert false; return }
+    assert if s.over is .Menu { of: .Picked, x: mx, y: my } { (mx - x2).abs() < 1.0 && (my - y2).abs() < 1.0 } else { false }
     assert p.tracks.len() > 2
     bleedzer.on(mut s, .Over(.Nothing), mut ui.Cmds.new())
     // A menu that shows takes presses: it has to be gone from the scene too.
@@ -817,7 +899,7 @@ priv fn row_acts(name: str, own: bool) {
     mouse(mut s, mut w, mut sh, .Move { x: d.x + 9.0, y: d.y + 9.0 }, 0, .Left, none, 8900)
     mouse(mut s, mut w, mut sh, .Down { x: d.x + 9.0, y: d.y + 9.0 }, 8, .Right, none, 9000)
     mouse(mut s, mut w, mut sh, .Up { x: d.x + 9.0, y: d.y + 9.0 }, 8, .Right, none, 9040)
-    assert s.over is .Song { .. }
+    assert s.over is .Menu { of: .Song(_), .. }
     bleedzer.on(mut s, .Over(.Nothing), mut ui.Cmds.new())
     // A menu that shows takes presses: it has to be gone from the scene too.
     w.invalidate()
@@ -829,16 +911,16 @@ priv fn row_acts(name: str, own: bool) {
         mouse(mut s, mut w, mut sh, .Move { x, y }, 0, .Left, none, 11000)
         mouse(mut s, mut w, mut sh, .Down { x, y }, 9, .Left, none, 11010)
         mouse(mut s, mut w, mut sh, .Move { x, y: y + 60.0 }, 9, .Left, none, 11100)
-        assert s.drag.is_some()
+        assert s.nav.drag.is_some()
         mouse(mut s, mut w, mut sh, .Move { x, y: y + 112.0 }, 9, .Left, none, 11200)
         mouse(mut s, mut w, mut sh, .Up { x, y: y + 112.0 }, 9, .Left, none, 11300)
-        assert s.drag.is_none() && ids_of(s)[2] == ids[0] && !plays(s)
+        assert s.nav.drag.is_none() && ids_of(s)[2] == ids[0] && !plays(s)
         answer_all(mut s)
     }
     // The wheel still scrolls the page.
-    let was = s.scroll
+    let was = s.view.scroll
     mouse(mut s, mut w, mut sh, .Wheel { x, y, dy: 60.0 }, 0, .Left, none, 12000)
-    assert s.scroll != was
+    assert s.view.scroll != was
 }
 
 test "a row of one's own playlist is picked, played, dragged and has a menu" { row_acts("playlist", true) }

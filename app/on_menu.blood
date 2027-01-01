@@ -1,0 +1,74 @@
+/// What the keys and the pointer do in the menu that floats.
+namespace bleedzer
+
+fn State.on_menu(mut s: State, move m: MenuMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Step(d) => {
+            if s.menu.open && s.menu.sub_at.is_some() {
+                let lines = sub_lines(s)
+                s.menu.sub_at = step_line(lines, s.menu.sub_at, d)
+                s.menu.sub_scroll = in_view(s, lines, s.menu.sub_at, s.menu.sub_scroll)
+            } else {
+                let lines = menu_lines(s)
+                s.menu.at = step_line(lines, s.menu.at, d)
+                s.menu.open = false
+                s.menu.waits += 1
+                s.menu.scroll = in_view(s, lines, s.menu.at, s.menu.scroll)
+            }
+        }
+        .Side(into) => {
+            if !into {
+                s.menu.open = false
+                s.menu.sub_at = .None
+            } else if opens_more(s) {
+                if !s.menu.open { s.menu.sub_scroll = 0.0 }
+                s.menu.open = true
+                let lines = sub_lines(s)
+                s.menu.sub_at = step_line(lines, .None, 1)
+                s.menu.sub_scroll = in_view(s, lines, s.menu.sub_at, s.menu.sub_scroll)
+            }
+            s.menu.waits += 1
+        }
+        .Run => {
+            if s.menu.open && s.menu.sub_at is .Some(line) { on(mut s, .Menu(.Pick { line, sub: true }), mut cmds) }
+            else if opens_more(s) { on(mut s, .Menu(.Side(true)), mut cmds) }
+            else if s.menu.at is .Some(line) { on(mut s, .Menu(.Pick { line, sub: false }), mut cmds) }
+        }
+        .Pick { line, sub } => {
+            let lines = if sub { sub_lines(s) } else { menu_lines(s) }
+            if line >= lines.len() || lines[line].off || lines[line].gap { return }
+            if lines[line].more.is_some() {
+                if !s.menu.open { s.menu.sub_scroll = 0.0 }
+                s.menu.at = .Some(line)
+                s.menu.open = true
+                s.menu.waits += 1
+            } else {
+                s.over = .Nothing
+                s.go_home(mut cmds)
+                on(mut s, lines[line].msg.clone(), mut cmds)
+            }
+        }
+        .At { line, sub } => {
+            s.menu.waits += 1
+            if sub {
+                s.menu.sub_at = .Some(line)
+            } else {
+                s.menu.at = .Some(line)
+                s.menu.sub_at = .None
+                // Not at once: the way to the menu beside goes over other lines.
+                cmds.after(std.time.millis(150), .Menu(.Due(s.menu.waits)))
+            }
+        }
+        .Due(n) => if n == s.menu.waits {
+            let was = s.menu.open
+            s.menu.open = opens_more(s)
+            if !was { s.menu.sub_scroll = 0.0 }
+        }
+        .Wheel { by, sub } => {
+            let lines = if sub { sub_lines(s) } else { menu_lines(s) }
+            let most = std.num.max(lines_h(lines) - menu_room(s), 0.0)
+            if sub { s.menu.sub_scroll = std.num.clamp(s.menu.sub_scroll + by, 0.0, most) }
+            else { s.menu.scroll = std.num.clamp(s.menu.scroll + by, 0.0, most); s.menu.open = false }
+        }
+    }
+}

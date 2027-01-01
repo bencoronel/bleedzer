@@ -1,0 +1,58 @@
+/// The settings of the account, which Deezer keeps.
+namespace bleedzer
+
+fn State.on_account(mut s: State, move m: AccountMsg) {
+    match move m {
+        .Web => { s.over = .Nothing; s.out.push(.Ask(.Visit("${deezer.SITE}/account"))) }
+        .Name(t) => s.lib.draft.name = t
+        .Born(t) => s.lib.draft.born = t
+        .Sex(t) => s.lib.draft.sex = t
+        .Save => {
+            let .Some(who) = s.own_unsaved() else { return }
+            s.lib.draft.name = s.lib.draft.name.trim().clone()
+            s.lib.draft.born = s.lib.draft.born.trim().clone()
+            s.out.push(.Ask(.Set(who)))
+        }
+        .Set(change) => s.set_own(change)
+        .PickTyped(t) => s.lib.pick = t
+        .Picked(code) => {
+            let country = s.over is .Pick { country: true }
+            s.over = .Nothing
+            if country { s.set_own(.Country(code)) } else { s.lib.draft.lang = code }
+        }
+    }
+}
+
+priv fn changed(now: str, old: str) -> str { if now == old { "" } else { now.clone() } }
+
+/// What is written about the person and can be saved: only what changed, and nothing while the day is not one.
+pub fn State.own_unsaved(s: State) -> Option<model.OwnChange> {
+    let .Some(p) = s.nav.page else { return .None }
+    let .Some(own) = p.own else { return .None }
+    let name = s.lib.draft.name.trim().clone()
+    let born = s.lib.draft.born.trim().clone()
+    if name.is_empty() || (born != own.born && model.iso_day(born).is_empty()) { return .None }
+    let who = model.OwnChange.Who { name: changed(name, own.name), born: changed(born, own.born), sex: changed(s.lib.draft.sex, own.sex), lang: changed(s.lib.draft.lang, own.lang) }
+    if who == (model.OwnChange.Who { name: "", born: "", sex: "", lang: "" }) { .None } else { .Some(who) }
+}
+
+/// Shows it changed at once; Deezer's answer puts it back when it refuses.
+priv fn State.set_own(mut s: State, move change: model.OwnChange) {
+    s.over = .Nothing
+    let .Some(p) = s.nav.page else { return }
+    let .Some(old) = p.own else { return }
+    let own = old.clone()
+    match change {
+        .Who { .. } => {}
+        .Country(code) => own.country = code.clone()
+        .Explicit(level) => own.explicit = level.clone()
+        .Hidden(on) => own.hidden = on
+        .Optin(o) => for x in mut own.optins { if x.name == o.name { x.by = o.by.clone() } }
+        .Device(id) => own.devices = [d.clone() for d in own.devices if d.id != id]
+    }
+    if own == old { return }
+    let page = p.clone()
+    page.own = .Some(own)
+    s.nav.page = .Some(page)
+    s.out.push(.Ask(.Set(change)))
+}

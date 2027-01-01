@@ -1,0 +1,214 @@
+namespace bleedzer
+
+priv const NAME: str = "bleedzer-linux-x86_64"
+
+priv fn put_text(mut tar: std.bytes.Bytes, at: u64, text: str) { let b = std.bytes.of_str(text); for i in 0..b.len() { tar.set(at + i, b[i]) } }
+
+priv fn octal(n: u64) -> str {
+    let out = ""
+    for i in 0..11 { out.push("${(n >> ((10 - i) * 3)) & 7}") }
+    out
+}
+
+/// A tar of files, each with its path, what it holds and its kind.
+priv fn tar_of(files: Vec<(str, str, str)>) -> Vec<u8> {
+    let tar = std.bytes.Bytes.new()
+    for (path, text, kind) in files {
+        let at = tar.len()
+        tar.resize(at + 512 + (text.len() + 511) / 512 * 512, 0)
+        put_text(mut tar, at, path)
+        put_text(mut tar, at + 100, if path.contains("/bin/") { "0000755" } else { "0000644" })
+        put_text(mut tar, at + 124, octal(text.len()))
+        put_text(mut tar, at + 156, kind)
+        put_text(mut tar, at + 512, text)
+    }
+    tar.resize(tar.len() + 1024, 0)
+    tar.into_vec()
+}
+
+priv fn package(version: str) -> Vec<u8> {
+    tar_of([("$NAME/", "", "5"), ("$NAME/bin/bleedzer", "new program", "0"), ("$NAME/lib/libnew.so", "new library", "0"), ("$NAME/version", "$version\n", "0")])
+}
+
+priv fn said_of(version: str, digest: str, size: u64) -> str {
+    "{\"tag_name\":\"$version\",\"assets\":[{\"name\":\"other.zip\"},{\"name\":\"$NAME.tar.gz\",\"size\":$size,\"digest\":\"sha256:$digest\",\"browser_download_url\":\"https://github.com/bencoronel/bleedzer/releases/download/$version/$NAME.tar.gz\"}]}"
+}
+
+priv fn install_old() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/app/bin")?
+    std.sys.Fs.write_atomic("/app/bin/bleedzer", "old program")?
+    std.sys.Fs.write_atomic("/app/version", "v0.3.0\n")?
+}
+
+priv fn holds(path: str) -> str needs { std.sys.Fs } { if (try std.sys.Fs.read(path)) is .Ok(b) { std.text.from_utf8_lossy(b.view_of()) } else { "" } }
+
+test "a version is three numbers, and only a later one with this system's package counts" {
+    assert numbers_of("v0.3.0\n") == .Some((0, 3, 0)) && numbers_of("v0.3.0-5-gabc") is .None && numbers_of("v0.3.0-dirty") is .None && numbers_of("0.3.0") is .None
+    let digest = std.text.join(["a" for _ in 0..64], "")
+    for (new, now, want) in [("v0.4.0", "v0.3.9", true), ("v0.10.0", "v0.9.0", true), ("v1.0.0", "v0.9.9", true), ("v0.3.0", "v0.3.0", false), ("v0.2.9", "v0.3.0", false), ("v0.4.0-rc1", "v0.3.0", false)] {
+        assert release_in(std.json.Value.parse(said_of(new, digest, 5))?, now, NAME).is_some() == want
+    }
+    let good = said_of("v0.4.0", digest, 5)
+    assert release_in(std.json.Value.parse(good)?, "v0.3.0", "bleedzer-windows-x86_64") is .None
+    for (from, to) in [("sha256:", "md5:"), ("https://github.com/bencoronel", "https://evil.test/bencoronel"), ("\"size\":5", "\"size\":900000000")] {
+        assert release_in(std.json.Value.parse(good.replace(from, to))?, "v0.3.0", NAME) is .None
+    }
+}
+
+/// The one who signs in the tests, and someone else.
+priv const OWNER: [u8; 32] = [7; 32]
+priv const OTHER: [u8; 32] = [8; 32]
+
+priv fn signature_by(by: [u8; 32], body: Vec<u8>) -> net.Response { net.Response { status: 200, body: std.crypto.ed25519_sign_slice(by, body.view_of()).to_vec() } }
+
+/// Runs an update over the old program, which trusts `key`; what GitHub sends is `body` and `signature`, and what it says of the first, `digest`.
+priv fn updated_with(body: Vec<u8>, digest: str, signature: net.Response, key: str, starts: bool) -> str needs { std.sys.Fs } {
+    let replies = std.sync.Channel.new<net.Response>(0)
+    let seen = std.sync.Channel.new<net.Request>(0)
+    defer std.sync.Channel.release(move replies)
+    defer std.sync.Channel.release(move seen)
+    let _ = replies.try_send(net.Response { status: 200, body: std.bytes.of_str(said_of("v0.4.0", digest, body.len())) })
+    let _ = replies.try_send(signature.clone())
+    let _ = replies.try_send(net.Response { status: 200, body: body.clone() })
+    let said = provide { net.Http.Fake(replies, seen, 700) } {
+        try { update("/app", "v0.3.0", NAME, { => false }, { _ => starts }, key)? ?? "nothing" } catch { NoUpdate { why } => why }
+    }
+    let _ = seen.try_recv()
+    if seen.try_recv() is .Ok(asked) { assert asked.url == "https://github.com/bencoronel/bleedzer/releases/download/v0.4.0/$NAME.tar.gz.sig" }
+    said
+}
+
+priv fn digest_of(body: Vec<u8>) -> str { std.enc.hex_32(std.crypto.sha256(body.view_of())) }
+
+priv fn untouched() -> bool needs { std.sys.Fs } { holds("/app/bin/bleedzer") == "old program" && holds("/app/version") == "v0.3.0\n" && holds("/app/lib/libnew.so") == "" }
+
+test "a new version takes the place of the old one, and one that is not right leaves it alone" {
+    if !std.os.linux() { return }
+    let good = std.compress.gzip.compress(package("v0.4.0").view_of())
+    let digest = digest_of(good)
+    let key = std.enc.hex_32(std.crypto.ed25519_public(OWNER))
+    provide { std.sys.MemFs } {
+        install_old()?
+        assert updated_with(good, digest.replace(digest[..1], if digest.starts_with("0") { "1" } else { "0" }), signature_by(OWNER, good), key, true).contains("not the one that was published")
+        assert updated_with(good, digest, signature_by(OWNER, good), key, false) == "v0.4.0 does not start on this system"
+        assert untouched()
+        assert updated_with(good, digest, signature_by(OWNER, good), key, true) == "v0.4.0"
+        assert holds("/app/bin/bleedzer") == "new program" && home_of("/app/bin/bleedzer") == .Some(("/app", "v0.4.0")) && holds("/app/lib/libnew.so") == "new library"
+    }
+}
+
+priv const NOT_SIGNED: str = "v0.4.0 is not signed with the key of Bleedzer"
+priv const NO_KEY: str = "this version has no key to check v0.4.0 with"
+
+test "only what the owner signed is put in place" {
+    if !std.os.linux() { return }
+    let good = std.compress.gzip.compress(package("v0.4.0").view_of())
+    let changed = std.compress.gzip.compress(tar_of([("$NAME/bin/bleedzer", "bad program", "0"), ("$NAME/version", "v0.4.0\n", "0")]).view_of())
+    let key = std.enc.hex_32(std.crypto.ed25519_public(OWNER))
+    let long = signature_by(OWNER, good)
+    long.body.push(0)
+    provide { std.sys.MemFs } {
+        install_old()?
+        // GitHub's own digest is right in all of them: whoever can change a package can change that too.
+        for (body, signature, trusted, want) in [
+            (changed.clone(), signature_by(OWNER, good), key.clone(), NOT_SIGNED),
+            (good.clone(), signature_by(OTHER, good), key.clone(), NOT_SIGNED),
+            (good.clone(), signature_by(OWNER, good), std.enc.hex_32(std.crypto.ed25519_public(OTHER)), NOT_SIGNED),
+            (good.clone(), net.Response { status: 200 }, key.clone(), NOT_SIGNED),
+            (good.clone(), net.Response { status: 404 }, key.clone(), "the signature of v0.4.0: the server replied with code 404"),
+            (good.clone(), net.Response { status: 0 }, key.clone(), "the signature of v0.4.0: network down"),
+            (good.clone(), long, key.clone(), "the signature of v0.4.0: it is larger than it should be"),
+            (good.clone(), signature_by(OWNER, good), "", NO_KEY),
+            (good.clone(), signature_by(OWNER, good), key[2..].clone(), NO_KEY),
+            (good.clone(), signature_by(OWNER, good), key.replace(key[..1], "x"), NO_KEY),
+        ] {
+            assert updated_with(body, digest_of(body), signature, trusted, true) == want
+            assert untouched()
+        }
+    }
+}
+
+test "an old package, or that of another system, does not pass for the new one though its signature is good" {
+    if !std.os.linux() { return }
+    let key = std.enc.hex_32(std.crypto.ed25519_public(OWNER))
+    let windows = tar_of([("bleedzer-windows-x86_64/bin/bleedzer", "new program", "0"), ("bleedzer-windows-x86_64/version", "v0.4.0\n", "0")])
+    provide { std.sys.MemFs } {
+        install_old()?
+        for (tar, want) in [(package("v0.2.0"), "the package is not of v0.4.0"), (package("v0.9.0"), "the package is not of v0.4.0"), (windows, "the package has a file out of place")] {
+            let body = std.compress.gzip.compress(tar.view_of())
+            assert updated_with(body, digest_of(body), signature_by(OWNER, body), key, true) == want
+            assert untouched()
+        }
+    }
+}
+
+priv fn run_in(dir: str, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let sh = std.sys.command("sh")
+    std.sys.arg(mut sh, "-c")
+    std.sys.arg(mut sh, line)
+    std.sys.in_dir(mut sh, dir)
+    std.sys.Process.run(sh)?.stdout.clone()
+}
+
+test "what tools/sign.sh signs is good for the key it writes in the source" {
+    if !std.os.linux() { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("sign")?.keep()
+        defer { let _ = try std.sys.Fs.remove_tree(t) }
+        // A copy of the source, whatever key it has, and a place of its own for the private one.
+        assert run_in(".", "mkdir -p $t/tools $t/app && cp tools/sign.sh $t/tools && sed 's/^\\(priv const SIGNED_BY: str = \\).*/\\1\"\"/' app/update.blood > $t/app/update.blood && echo copied")? == "copied\n"
+        let sign = "env -u BLEEDZER_SIGNING_KEY XDG_CONFIG_HOME=$t/config tools/sign.sh"
+        assert run_in(t, "printf 'a package' > p; $sign p 2>/dev/null || echo refused")? == "refused\n"
+        let told = run_in(t, "$sign --new-key")?
+        assert told.contains("gh secret set BLEEDZER_SIGNING_KEY") && !told.contains("PRIVATE")
+        assert run_in(t, "stat -c %a config/bleedzer-release/ed25519.pem")? == "600\n"
+        assert run_in(t, "cp -r config before; $sign --new-key 2>/dev/null || diff -r config before && echo kept")? == "kept\n"
+        let key = std.enc.hex_decode_vec(run_in(t, "sed -n 's/^priv const SIGNED_BY: str = \"\\(.*\\)\"/\\1/p' app/update.blood")?.trim())?
+        let owner: [u8; 32] = [0; 32]
+        for i in 0..32 { owner[i] = key[i] }
+        for how in [sign, "BLEEDZER_SIGNING_KEY=\"$$(cat config/bleedzer-release/ed25519.pem)\" XDG_CONFIG_HOME=$t/none tools/sign.sh"] {
+            assert run_in(t, "rm -f p.sig; $how p")? == "signed: p.sig\n"
+            let signature = std.sys.Fs.read("$t/p.sig")?
+            assert std.crypto.ed25519_verify_bytes(owner, std.bytes.of_str("a package"), signature.view_of()) == .Valid
+            assert std.crypto.ed25519_verify_bytes(owner, std.bytes.of_str("A package"), signature.view_of()) == .Invalid
+        }
+        // The private key of someone else signs nothing.
+        assert run_in(t, "rm p.sig; BLEEDZER_SIGNING_KEY=\"$$(openssl genpkey -algorithm ed25519)\" tools/sign.sh p 2>/dev/null || ls p.sig 2>/dev/null || echo refused")? == "refused\n"
+    }
+}
+
+test "where a file in use cannot be replaced, it is put aside" {
+    provide { std.sys.MemFs } {
+        install_old()?
+        let tar = package("v0.4.0")
+        let exe = if std.os.windows() { return } else { "bin/bleedzer" }
+        put_in("/app", tar.view_of(), files_in(tar.view_of(), NAME)?, "v0.4.0", true, { _ => true })?
+        assert holds("/app/$exe") == "new program" && holds("/app/.update/old/1") == "old program"
+    }
+}
+
+test "a package cannot write out of its folder, nor bring links" {
+    for (path, kind) in [("$NAME/../x", "0"), ("/etc/x", "0"), ("other/x", "0"), ("$NAME/a/../../x", "0"), ("$NAME/c:x", "0"), ("$NAME/a\\x", "0"), ("$NAME/x", "2")] {
+        let tar = tar_of([(path.clone(), "x", kind.clone())])
+        assert (try files_in(tar.view_of(), NAME)) is .Err(_)
+    }
+    let short = tar_of([("$NAME/x", "long enough", "0")])
+    assert (try files_in(short.view_of()[0..514], NAME)) is .Err(_)
+}
+
+test "what goes wrong is told to the log, and what goes right is not" {
+    let said = trouble_heard(.Failed { place: .Some(.Artist("27")), why: "Can't reach Deezer: {}", with: "timeout" }) ?? ""
+    assert said.starts_with("library: Can't reach Deezer: timeout (") && said.contains("Artist") && said.contains("27")
+    assert trouble_heard(.Failed { place: .Some(.Search("private")), why: "x" }) == .Some("library: x (a search)")
+    assert trouble_heard(.Done("Saved")) is .None && trouble_heard(.SignedOut) is .None
+    assert trouble_heard(.Expired { why: "x" }) == .Some("signed out: x")
+    assert trouble_told(.Broke { title: "Song", why: "a {}", with: "b" }) == .Some("player: “Song”: a b")
+}
+
+test "the version that opens knows whether to go on playing" {
+    provide { std.sys.Host } {
+        // No process has this number: there is nothing to wait for.
+        assert waited(["bleedzer", "--after=4194999"]) == .Some(false) && waited(["--after=4194999+"]) == .Some(true)
+        assert waited(["deezer://x"]) == .None && waited(["--after=+"]) == .None && waited(["--after="]) == .None
+    }
+}

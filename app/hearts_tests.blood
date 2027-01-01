@@ -1,0 +1,147 @@
+namespace bleedzer
+
+priv fn loves(s: State) -> Vec<(str, bool)> {
+    let got: Vec<(str, bool)> = []
+    for o in s.out { if o is .Ask(.Love { track, on }) { got.push((track.clone(), on)) } }
+    got
+}
+
+test "a heart is kept until Deezer answers to it" {
+    let s = State.new(store.Settings {})
+    s.hear(.SignedIn(pretend_account()))
+    for on_ in [true, false, true] { on(mut s, .Love { track: "7", on: on_ }, mut ui.Cmds.new()) }
+    on(mut s, .Love { track: "9", on: true }, mut ui.Cmds.new())
+    s.hear(.LoveSent { track: "7", on: true })
+    assert s.unsent.hearts == [("7", false), ("7", true), ("9", true)]
+    s.hear(.LoveSent { track: "7", on: false })
+    s.hear(.Loved { track: "9", on: false })
+    assert s.unsent.hearts == [("7", true)] && !(s.lib.hearts.get("9") ?? true)
+    // The session ran out: they wait for the next sign-in.
+    s.hear(.Expired { why: "Your session has expired" })
+    s.out = []
+    s.hear(.SignedIn(pretend_account()))
+    assert loves(s) == [("7", true)] && (s.lib.hearts.get("7") ?? false)
+}
+
+test "what was not sent is sent when the same person is back, before the page is read" {
+    let left = store.Unsent { account: pretend_account().id, hearts: [("7", true), ("9", false)] }
+    let s = State.new(store.Settings {})
+    s.unsent = left.clone()
+    s.hear(.Offline { why: "no network" })
+    assert s.unsent == left && loves(s).is_empty()
+    s.hear(.SignedIn(pretend_account()))
+    assert loves(s) == left.hearts && s.unsent == left && (s.lib.hearts.get("7") ?? false) && !(s.lib.hearts.get("9") ?? true)
+    let (heart, look): (u64, u64) = (0, 0)
+    for i in 0..s.out.len() {
+        if s.out[i] is .Ask(.Love { .. }) { heart = i }
+        if s.out[i] is .Ask(.Look(_)) { look = i }
+    }
+    assert heart < look
+    let other = State.new(store.Settings {})
+    other.unsent = left.clone()
+    other.hear(.SignedIn(model.Account { id: "2", name: "Bo" }))
+    assert loves(other).is_empty() && other.unsent.hearts.is_empty()
+}
+
+test "a heart given while the session opens is sent once, after those of the last run" {
+    let s = State.new(store.Settings {})
+    s.unsent = store.Unsent { account: pretend_account().id, hearts: [("7", true)] }
+    s.wake(store.SavedPages { account: pretend_account(), pages: [pretend_page(.Home)] })
+    on(mut s, .Love { track: "7", on: false }, mut ui.Cmds.new())
+    s.hear(.SignedIn(pretend_account()))
+    assert loves(s) == [("7", true), ("7", false)] && !(s.lib.hearts.get("7") ?? true)
+}
+
+test "what Deezer answers after the window is closed is not kept" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        let window = std.sync.Channel.new<deezer.News>(0)
+        let late = std.sync.Channel.new<deezer.News>(0)
+        defer std.sync.Channel.close_drain(move window) { move _n => () }
+        defer std.sync.Channel.close_drain(move late) { move _n => () }
+        let told = std.sync.Channel.new<player.Told>(0)
+        defer std.sync.Channel.close_drain(move told) { move _t => () }
+        let s = State {}
+        s.unsent = store.Unsent { account: "1", hearts: [("7", true), ("8", true), ("9", true)] }
+        let _ = window.try_send(.LoveSent { track: "7", on: true })
+        let _ = late.try_send(.Done("Saved"))
+        let _ = late.try_send(.Loved { track: "8", on: false })
+        s.keep_unsent(window, late, told)
+        assert store.load_hearts() == store.Unsent { account: "1", hearts: [("9", true)] }
+    }
+}
+
+test "the hearts are written with each new one and once none is left, not for every answer" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        let s = State.new(store.Settings {})
+        s.hear(.SignedIn(pretend_account()))
+        let kept = HeartsKept {}
+        on(mut s, .LoveAll { tracks: [model.Track { id: "x1", title: "" }, model.Track { id: "x2", title: "" }], on: true }, mut ui.Cmds.new())
+        s.keep_hearts(mut kept)
+        assert store.load_hearts().hearts == [("x1", true), ("x2", true)]
+        s.hear(.LoveSent { track: "x1", on: true })
+        s.keep_hearts(mut kept)
+        assert store.load_hearts().hearts.len() == 2
+        // As many as were written, but not the same.
+        on(mut s, .Love { track: "x3", on: true }, mut ui.Cmds.new())
+        s.keep_hearts(mut kept)
+        assert store.load_hearts().hearts == [("x2", true), ("x3", true)]
+        s.hear(.LoveSent { track: "x2", on: true })
+        s.hear(.LoveSent { track: "x3", on: true })
+        s.keep_hearts(mut kept)
+        assert store.load_hearts() == store.Unsent {}
+    }
+}
+
+priv fn heart_line(s: State) -> str {
+    for l in menu_lines(s) { if l.key == "love" { return l.label.clone() } }
+    ""
+}
+
+test "the menu of a song on a shelf follows its heart" {
+    let s = State.new(store.Settings {})
+    s.hear(.SignedIn(pretend_account()))
+    let t = model.Track { id: "7", title: "x" }
+    let home = model.Page { place: .Home, shelves: [model.Shelf { title: "For you", tracks: [t] }] }
+    s.hear(.Here(home.clone()))
+    for (on_, now) in [(true, "Remove from my favorites"), (false, "Add to my favorites")] {
+        on(mut s, .Love { track: "7", on: on_ }, mut ui.Cmds.new())
+        // Read before the heart was in, or still on screen.
+        for again in [false, true] {
+            if again { s.hear(.Here(home.clone())) }
+            let .Some(p) = s.nav.page else { assert false; return }
+            on(mut s, .Over(.Menu { of: .Song(p.shelves[0].tracks[0].clone()), x: 300.0, y: 100.0 }), mut ui.Cmds.new())
+            assert heart_line(s) == now
+        }
+        let .Some(kept) = s.saved_pages() else { assert false; return }
+        assert kept.pages.any({ p => p.place == .Home && p.shelves[0].tracks[0].loved == on_ })
+    }
+}
+
+test "the favorite songs as just read are right, but for a heart not answered yet" {
+    let s = State.new(store.Settings {})
+    s.hear(.SignedIn(pretend_account()))
+    on(mut s, .Nav(.Loved), mut ui.Cmds.new())
+    let songs = [model.Track { id: "7", title: "x", loved: true }, model.Track { id: "8", title: "y", loved: true }]
+    for t in songs { on(mut s, .Love { track: t.id.clone(), on: false }, mut ui.Cmds.new()) }
+    s.hear(.LoveSent { track: "7", on: false })
+    // Given back elsewhere since.
+    s.hear(.Here(model.Page { place: .Loved, tracks: [songs[0].clone()], total: 2 }))
+    assert s.loved(songs[0]) && !s.loved(songs[1])
+    s.hear(.More { place: .Loved, from: 1, tracks: [songs[1].clone()] })
+    assert !s.loved(songs[1])
+    s.hear(.LoveSent { track: "8", on: false })
+    s.hear(.Here(model.Page { place: .Loved, tracks: [songs[0].clone()], total: 2 }))
+    s.hear(.More { place: .Loved, from: 1, tracks: [songs[1].clone()] })
+    assert s.loved(songs[1])
+}
+
+test "the hearts of who leaves are not those of the next one" {
+    let s = State.new(store.Settings {})
+    s.hear(.SignedIn(pretend_account()))
+    on(mut s, .Love { track: "7", on: true }, mut ui.Cmds.new())
+    on(mut s, .Entry(.SignOut), mut ui.Cmds.new())
+    s.hear(.SignedIn(model.Account { id: "2", name: "Bo" }))
+    assert !s.loved(model.Track { id: "7", title: "x" })
+}

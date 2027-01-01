@@ -2,7 +2,16 @@
 namespace bleedzer
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, net.Curl, net.Http.Live, sound.Mpv, ui.WindowHost, desk.Bell, desk.System, desk.Dbus } {
+    provide { std.sys.Host, std.tasks.PoolTasks, net.Curl, net.Http.Live, sound.Engine, ui.WindowHost, desk.Bell, desk.System, desk.Dbus } {
+        // What is asked of a new version before it takes the place of this one.
+        for a in std.os.args() {
+            if a == "--version" {
+                let home: Option<(str, str)> = if (try std.sys.Process.self_path()) is .Ok(exe) { home_of(exe) } else { .None }
+                let said = "Bleedzer ${if home is .Some(h) { h.1.clone() } else { "from the source" }}\n"
+                // On Windows there is nowhere to say it, which is fine: that it got here is what counts.
+                return if std.os.windows() || (try std.sys.Stdio.write_out(std.bytes.of_str(said))) is .Ok(_) { 0 } else { 1 }
+            }
+        }
         desk.System.lean()
         desk.System.framed()
         run_with_threads()

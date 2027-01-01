@@ -5,7 +5,7 @@ priv fn narrow_sized(name: str, width: f32, height: f32) -> bleedzer.State {
     let s = scene(name)
     s.width = width
     s.height = height
-    s.queue_open = true
+    s.set.queue_open = true
     s
 }
 
@@ -34,10 +34,33 @@ test "in a narrow page the name of a song keeps 150 points, favourite or not" {
     }
 }
 
+test "the strip fits in any window, and the button that updates is there only with a version ready" {
+    for width in [800.0f32, 840.0, 900.0, 960.0, 1100.0, 1280.0, 1900.0] {
+        for name in ["playlist", "guest"] {
+            let s = narrow_sized(name, width, 620.0)
+            s.look.lang = .Es
+            let strip = side_strip_id()
+            let plain = narrow_drawn(mut s)
+            assert plain.rect_of(strip.child("renew")).is_none()
+            let end = if name == "guest" { "in" } else { "me" }
+            let (.Some(a), .Some(e)) = (plain.rect_of(strip), plain.rect_of(strip.child(end))) else { assert false; return }
+            assert e.x + e.w <= a.x + a.w + 0.5 && s.strip().find >= 60.0
+            s.ready = "v9.9.9"
+            if s.strip().renew == 0.0 { assert width == 800.0 || name == "guest"; continue }
+            let w = narrow_drawn(mut s)
+            let (.Some(all), .Some(find), .Some(new)) = (w.rect_of(strip), w.rect_of(strip.child("find")), w.rect_of(strip.child("renew"))) else { assert false; return }
+            let .Some(last) = w.rect_of(strip.child(end)) else { assert false; return }
+            assert find.x + find.w <= new.x && new.x + new.w <= last.x
+            assert last.x + last.w <= all.x + all.w + 0.5
+            if w.rect_of(strip.child("renew").child("t")) is .Some(t) { assert t.x >= new.x && t.x + t.w <= new.x + new.w }
+        }
+    }
+}
+
 test "the bar of picked songs does not hide the last row of a list" {
     let s = narrow_sized("playlist", 960.0, 620.0)
-    s.picked = [0, 1]
-    s.scroll = s.max_scroll()
+    s.nav.picked = [0, 1]
+    s.view.scroll = s.max_scroll()
     let w = narrow_drawn(mut s)
     let .Some(r) = w.rect_of(bleedzer.page_row_id(s, s.rows() - 1)) else { assert false; return }
     assert r.y + r.h <= s.height - bleedzer.BAR_H - s.picked_h()

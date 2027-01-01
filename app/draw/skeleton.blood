@@ -31,7 +31,7 @@ priv fn bone_in(mut v: ui.View<Msg>, look: Look, key: str, tall: f32, w: f32, h:
 
 /// As wide as the title will be, when it is known before the page.
 priv fn name_w(s: State, mut v: ui.View<Msg>, size: f32, room: f32) -> f32 {
-    let name = page_title(s.look, model.Page { place: s.place.clone() })
+    let name = page_title(s.look, model.Page { place: s.view.place.clone() })
     std.num.min(if name.is_empty() { 260.0 } else { v.measure_text(name, ui.Font.sized(size, BLACK)) }, room)
 }
 
@@ -53,8 +53,8 @@ priv fn tab_bones(mut v: ui.View<Msg>, look: Look, n: u64, pad: f32 = 0.0) {
 /// The cover, the names and the buttons, as `hero` puts them.
 priv fn hero_bones(s: State, mut v: ui.View<Msg>) {
     let (side, narrow) = (s.hero_w(), s.narrow())
-    let artist = s.place is .Artist(_)
-    let person = s.place is .Profile(_)
+    let artist = s.view.place is .Artist(_)
+    let person = s.view.place is .Profile(_)
     let room = s.content_w() - PAD * 2.0 - side - 24.0
     let size: f32 = if narrow { 28.0 } else if side >= 180.0 && !person { 48.0 } else { 36.0 }
     let wide = name_w(s, mut v, size, room)
@@ -64,7 +64,7 @@ priv fn hero_bones(s: State, mut v: ui.View<Msg>) {
             bone_in(mut v, s.look, "title", if person { 44.0 } else { size * 1.2 }, wide, size * 0.8)
             bone_in(mut v, s.look, "sub", 21.0, std.num.min(140.0, room), 14.0)
             if person {
-                let other = if s.place is .Profile(id) && s.account is .Some(me) { !id.is_empty() && id != me.id } else { false }
+                let other = if s.view.place is .Profile(id) && s.lib.account is .Some(me) { !id.is_empty() && id != me.id } else { false }
                 if other { bone_in(mut v, s.look, "acts", 38.0, 88.0, 34.0) }
                 return
             }
@@ -79,10 +79,10 @@ priv fn hero_bones(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn act_bones(s: State, mut v: ui.View<Msg>, room: f32) {
-    let artist = s.place is .Artist(_)
-    let keeps = match s.place { .Album(_) | .Artist(_) | .Show(_) => true, .Playlist(id) => !s.is_mine(id), _ => false }
+    let artist = s.view.place is .Artist(_)
+    let keeps = match s.view.place { .Album(_) | .Artist(_) | .Show(_) => true, .Playlist(id) => !s.is_mine(id), _ => false }
     // Shuffle and the rest are always there.
-    let n: u64 = 2 + (if keeps && s.account.is_some() { 1 } else { 0 }) + (if deezer.link_to(s.place).is_empty() { 0 } else { 1 })
+    let n: u64 = 2 + (if keeps && s.lib.account.is_some() { 1 } else { 0 }) + (if deezer.link_to(s.view.place).is_empty() { 0 } else { 1 })
     v.row("acts", ui.Box { h: .Fixed { pt: if s.narrow() { 56.0 } else { 48.0 } }, gap: 6.0, align: .Center }) { mut v =>
         if artist { bone(mut v, s.look, "play", 70.0, 34.0, 17.0) } else { bone(mut v, s.look, "play", 48.0, 48.0, 24.0) }
         for i in 0..n { v.row_ix(i, ui.Box { w: .Fixed { pt: 40.0 }, justify: .Center }) { mut v => bone(mut v, s.look, "b", 24.0, 24.0, 12.0) } }
@@ -94,7 +94,7 @@ priv fn act_bones(s: State, mut v: ui.View<Msg>, room: f32) {
 /// The title of a list without a cover, and what narrows it down, on the same lines as `plain_head`.
 priv fn plain_bones(s: State, mut v: ui.View<Msg>, pad: f32) {
     let lines = s.title_rows()
-    let lists = s.place == .Playlists
+    let lists = s.view.place == .Playlists
     let size: f32 = if s.narrow() { 30.0 } else { 36.0 }
     let wide = name_w(s, mut v, size, 260.0)
     v.col("title", ui.Box { h: .Fixed { pt: PHEAD_H + (lines - 1).to_f32() * 40.0 }, gap: 8.0, pad: ui.Insets { left: pad, top: 24.0, right: pad, bottom: 0.0 } }) { mut v =>
@@ -124,10 +124,10 @@ priv fn kind_chips(mut v: ui.View<Msg>, look: Look) {
 
 priv fn track_bones(s: State, mut v: ui.View<Msg>) {
     // The date is only known by the songs: these are the places that have it.
-    let dates = s.place == .Loved || s.place is .Playlist(_) || s.place is .Show(_)
-    let mine = if s.place is .Playlist(id) { s.is_mine(id) } else { false }
-    let cols = Columns { grip: mine, ..columns_in(s, s.place, dates) }
-    let taste = s.place is .Taste { .. }
+    let dates = s.view.place == .Loved || s.view.place is .Playlist(_) || s.view.place is .Show(_)
+    let mine = if s.view.place is .Playlist(id) { s.is_mine(id) } else { false }
+    let cols = Columns { grip: mine, ..columns_in(s, s.view.place, dates) }
+    let taste = s.view.place is .Taste { .. }
     v.col("list", ui.Box { pad: ui.Insets { left: PAD, top: 0.0, right: PAD + BAR_W, bottom: 0.0 } }) { mut v =>
         v.col("head", ui.Box { h: .Fixed { pt: s.head_h() } }) { mut v =>
             if taste {
@@ -135,9 +135,9 @@ priv fn track_bones(s: State, mut v: ui.View<Msg>) {
                 tab_bones(mut v, s.look, 2)
                 bone_in(mut v, s.look, "what", 48.0, std.num.min(420.0, s.content_w() - PAD * 2.0), 13.0)
                 v.rect("artists", ui.Box { h: .Fixed { pt: 64.0 }, style: v.style(ui.Style { bg: .Some(s.look.surface), radius: 12.0 }) })
-            } else if s.place == .History {
+            } else if s.view.place == .History {
                 plain_bones(s, mut v, 0.0)
-            } else if s.place is .Search(_) {
+            } else if s.view.place is .Search(_) {
                 head_bone(s, mut v)
                 tab_bones(mut v, s.look, 4)
             } else {
@@ -163,7 +163,7 @@ priv fn row_bones(s: State, mut v: ui.View<Msg>, key: str, cols: Columns, i: u64
     let tall: f32 = if names { STICKY_H - 1.0 } else { TRACK_H }
     v.row(key, ui.Box { h: .Fixed { pt: tall }, gap: 12.0, align: .Center, pad: ui.Insets.xy(if names { 8.0 } else { 6.0 }, 0.0) }) { mut v =>
         if cols.grip && !s.narrow() { v.spacer("g", .Fixed { pt: 20.0 }, .Fixed { pt: 1.0 }) }
-        if !names { bone(mut v, s.look, "c", 40.0, 40.0, 7.0) }
+        if !names { if cols.numbers { v.row("c", ui.Box { w: .Fixed { pt: 40.0 }, justify: .Center }) { mut v => bone(mut v, s.look, "n", 14.0, h) } } else { bone(mut v, s.look, "c", 40.0, 40.0, 7.0) } }
         v.col("t", ui.Box { gap: 7.0 }) { mut v =>
             // Names are of any length.
             bone(mut v, s.look, "t", if names { 56.0 } else { 100.0 + (i * 53 % 90).to_f32() }, h)
@@ -179,19 +179,19 @@ priv fn row_bones(s: State, mut v: ui.View<Msg>, key: str, cols: Columns, i: u64
 }
 
 priv fn grid_bones(s: State, mut v: ui.View<Msg>) {
-    let c = match s.place {
+    let c = match s.view.place {
         .Albums | .Playlists => model.Card { place: .Home, title: "-", sub: "-", note: "-" },
         .Artists | .Taste { .. } => model.Card { place: .Home, title: "-", sub: "-", round: true },
         .Profile(_) => model.Card { place: .Home, title: "-", round: true },
         _ => model.Card { place: .Home, title: "-" },
     }
     // These are rarely long enough to scroll.
-    let bar = if s.place is .Profile(_) || s.place == .Playlists || s.place == .Podcasts { 0.0 } else { BAR_W }
+    let bar = if s.view.place is .Profile(_) || s.view.place == .Playlists || s.view.place == .Podcasts { 0.0 } else { BAR_W }
     v.col("list", ui.Box { pad: ui.Insets { left: PAD - CARD_PAD, top: 0.0, right: PAD - CARD_PAD + bar, bottom: 0.0 } }) { mut v =>
         v.col("head", ui.Box { h: .Fixed { pt: s.head_h() } }) { mut v =>
-            if !(s.place is .Profile(_) || s.place is .Taste { .. }) { plain_bones(s, mut v, CARD_PAD); return }
+            if !(s.view.place is .Profile(_) || s.view.place is .Taste { .. }) { plain_bones(s, mut v, CARD_PAD); return }
             v.col("in", ui.Box { pad: ui.Insets.xy(CARD_PAD, 0.0) }) { mut v =>
-                if s.place is .Profile(_) {
+                if s.view.place is .Profile(_) {
                     v.spacer("above", .Fill, .Fixed { pt: 24.0 })
                     hero_bones(s, mut v)
                     v.spacer("gap", .Fill, .Fixed { pt: 12.0 })
@@ -204,7 +204,7 @@ priv fn grid_bones(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        let tall = cards_h([c.clone()])
+        let tall = cards_h([c.clone()], s.art_w())
         for r in 0..(s.height / tall).to_u64() + 1 { card_bones(s, mut v, "l$r", c, tall) }
     }
 }
@@ -214,8 +214,8 @@ priv fn card_bones(s: State, mut v: ui.View<Msg>, key: str, c: model.Card, h: f3
     let justify: ui.Justify = if c.round { .Center } else { .Start }
     v.row(key, ui.Box { h: .Fixed { pt: h }, gap: CARD_GAP }) { mut v =>
         for i in 0..s.per_row() {
-            v.col_ix(i, ui.Box { w: .Fixed { pt: CARD_W }, gap: 2.0, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
-                bone(mut v, s.look, "c", ART_W, ART_W, if c.round { ART_W / 2.0 } else { 8.0 })
+            v.col_ix(i, ui.Box { w: .Fixed { pt: s.card_w() }, gap: 2.0, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
+                bone(mut v, s.look, "c", s.art_w(), s.art_w(), if c.round { s.art_w() / 2.0 } else { 8.0 })
                 v.spacer("air", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
                 bone_in(mut v, s.look, "t", 21.0, 110.0, 13.0, .Fill, justify)
                 if !c.sub.is_empty() { bone_in(mut v, s.look, "s", 18.0, 76.0, 11.0, .Fill, justify) }
@@ -227,25 +227,25 @@ priv fn card_bones(s: State, mut v: ui.View<Msg>, key: str, c: model.Card, h: f3
 
 priv fn shelf_bones(s: State, mut v: ui.View<Msg>) {
     let album = model.Card { place: .Home, title: "-", sub: "-", note: "-" }
-    if s.place is .Artist(_) {
+    if s.view.place is .Artist(_) {
         v.col("top", ui.Box { pad: ui.Insets { left: PAD, top: 24.0, right: PAD, bottom: 20.0 } }) { mut v => hero_bones(s, mut v) }
         tab_bones(mut v, s.look, 4, PAD)
         song_bones(s, mut v, Columns {})
-    } else if s.place == .Home {
+    } else if s.view.place == .Home {
         v.spacer("air", .Fill, .Fixed { pt: 14.0 })
         // Flow first, and then the mixes.
-        shelf_bone(s, mut v, "flow", false) { mut v => card_bones(s, mut v, "l", model.Card { place: .Home, title: "-", round: true }, cards_h([]) - 8.0) }
+        shelf_bone(s, mut v, "flow", false) { mut v => card_bones(s, mut v, "l", model.Card { place: .Home, title: "-", round: true }, cards_h([], s.art_w()) - 8.0) }
         shelf_bone(s, mut v, "mixes", true) { mut v => tile_bones(s, mut v) }
     } else {
         v.col("top", ui.Box { pad: ui.Insets.xy(PAD, 0.0) }) { mut v => head_bone(s, mut v) }
-        if s.place is .Search(_) {
+        if s.view.place is .Search(_) {
             tab_bones(mut v, s.look, 4, PAD)
-            song_bones(s, mut v, columns_in(s, s.place, false))
-        } else if s.place == .Channel("channels/explore") {
+            song_bones(s, mut v, columns_in(s, s.view.place, false))
+        } else if s.view.place == .Channel(model.EXPLORE) {
             shelf_bone(s, mut v, "kinds", false) { mut v => kind_bones(s, mut v) }
         }
     }
-    let tall = cards_h([album.clone()])
+    let tall = cards_h([album.clone()], s.art_w())
     for r in 0..(s.height / tall).to_u64() + 1 {
         shelf_bone(s, mut v, "s$r", false) { mut v => card_bones(s, mut v, "l", album, tall - 8.0) }
     }

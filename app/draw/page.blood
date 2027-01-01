@@ -1,20 +1,6 @@
 /// The middle column: the place's header and its tracks, cards or shelves.
 namespace bleedzer
 
-/// A picture, whose corners are already cut, or its empty box.
-pub fn cover(s: State, mut v: ui.View<Msg>, key: str, url: str, px: u64, side: f32, radius: f32) {
-    let image = s.images.lookup(cover_key(url, px)) ?? ui.ImageId.none()
-    // The one of the card that led here, until the big one comes.
-    if image.is_none() && px == HERO { image = s.images.lookup(cover_key(url, CARD)) ?? ui.ImageId.none() }
-    if image.is_none() {
-        let st = v.style(ui.Style { bg: .Some(s.look.raised), radius })
-        v.rect(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st })
-    } else {
-        // Of its own name, so that it fades in where the empty box was.
-        v.image_styled("$key:on", ui.Size { w: side, h: side }, image, v.style(ui.Style { fade_enter: true }))
-    }
-}
-
 /// The columns of a list of tracks, after the name.
 priv const NAMES_W: f32 = 160.0
 priv const DAY_W: f32 = 100.0
@@ -25,13 +11,13 @@ priv const WHY_W: f32 = 150.0
 priv fn time_w(s: State) -> f32 { if s.narrow() { 44.0 } else { TIME_W } }
 
 pub fn page(s: State, mut v: ui.View<Msg>) {
-    if s.place == .Account { settings_page(s, mut v); return }
-    if !s.error.is_empty() {
-        notice(mut v, s.look, s.look.tr("Couldn't load"), s.error, true)
+    if s.view.place == .Account { settings_page(s, mut v); return }
+    if !s.nav.error.is_empty() {
+        notice(mut v, s.look, s.look.tr("Couldn't load"), s.nav.error, true)
         return
     }
-    let .Some(p) = s.page else {
-        if s.loading { skeleton(s, mut v) } else { notice(mut v, s.look, s.look.tr("Nothing here yet"), "", false) }
+    let .Some(p) = s.nav.page else {
+        if s.nav.loading { skeleton(s, mut v) } else { notice(mut v, s.look, s.look.tr("Nothing here yet"), "", false) }
         return
     }
     match s.layout() {
@@ -42,7 +28,7 @@ pub fn page(s: State, mut v: ui.View<Msg>) {
 }
 
 /// How far the page is drawn on its way to where it was scrolled. Each visit has its own, which starts where it stands.
-priv fn glide(s: State, mut v: ui.View<Msg>) -> f32 { v.spring("y${s.visits}", std.num.min(s.scroll, s.max_scroll()), motion.LEAD) }
+priv fn glide(s: State, mut v: ui.View<Msg>) -> f32 { v.spring("y${s.visits}", s.page_scroll(), motion.LEAD) }
 
 priv fn notice(mut v: ui.View<Msg>, look: Look, head: str, more: str, retry: bool) {
     v.col("notice", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
@@ -122,7 +108,7 @@ priv fn hero(s: State, p: model.Page, mut v: ui.View<Msg>) {
     let menu = page_rows(s) > 0
     if measured(s) { v.on_input { move ev =>
         match ev.kind {
-            .Down { button: .Right, .. } => if menu { .Send(.Over(.PageMenu { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })) } else { .Pass },
+            .Down { button: .Right, .. } => if menu { .Send(.Over(.Menu { of: .Page, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })) } else { .Pass },
             .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
             _ => .Pass,
         }
@@ -139,16 +125,16 @@ priv fn hero_acts(s: State, p: model.Page, mut v: ui.View<Msg>, room: f32) {
     v.row("acts", ui.Box { h: .Fixed { pt: if s.narrow() { 56.0 } else { 48.0 } }, gap: 6.0, align: .Center }) { mut v =>
         let used: f32 = 0.0
         if p.place is .Artist(id) {
-            pill(mut v, s.look, "mix", "Mix", .Play, true, .PlayPlace(.Mix("artist:$id")))
+            pill(mut v, s.look, "mix", "Mix", if s.playing.on && s.flowing(.Mix(.Artist(id.clone()))) { .Pause } else { .Play }, true, .PlayPlace(.Mix(.Artist(id.clone()))))
             used += 76.0
         } else if !p.tracks.is_empty() {
             play_button(mut v, s.look, "play", 48.0, false, .PlayPage)
             used += 54.0
         }
         let keeps = match p.place { .Album(_) | .Artist(_) | .Show(_) => true, .Playlist(id) => !s.is_mine(id), _ => false }
-        if keeps && s.account.is_some() {
-            let label = s.look.tr(if p.saved { "Remove from your library" } else { "Save to your library" })
-            icon_box(mut v, s.look, "save", label, if p.saved { .HeartFull } else { .Heart }, 40.0, 23.0, if p.saved { s.look.ember } else { s.look.ink }, .Save { place: p.place.clone(), on: !p.saved })
+        if keeps && s.lib.account.is_some() {
+            let label = s.look.keep_word(p.place, p.saved)
+            icon_box(mut v, s.look, "save", label, if p.saved { .HeartFull } else { .Heart }, 40.0, 23.0, if p.saved { s.look.ember } else { s.look.ink }, .Save { place: p.place.clone(), on: !p.saved }, false, beating(mut v, "page${s.visits}", p.saved))
             hint(mut v, "save", label)
             used += 46.0
         }
@@ -164,7 +150,7 @@ priv fn hero_acts(s: State, p: model.Page, mut v: ui.View<Msg>, room: f32) {
             used += 46.0
         }
         if page_rows(s) > 0 {
-            icon_at(mut v, s.look, "more", s.look.tr("More options"), .Dots, .PageMenu { x: 0.0, y: 0.0 }, 40.0)
+            icon_at(mut v, s.look, "more", s.look.tr("More options"), .Dots, .Menu { of: .Page, x: 0.0, y: 0.0 }, 40.0)
             used += 46.0
         }
         v.spacer("air", .Fill, .Fixed { pt: 1.0 })
@@ -180,20 +166,28 @@ priv fn made_by(mut v: ui.View<Msg>, look: Look, by: Vec<model.Artist>, room: f3
     v.row("sub", ui.Box {}) { mut v =>
         for i in 0..(if fit { by.len() } else { 1 }) {
             let name = if !fit { whole.clone() } else if i + 1 < by.len() { "${by[i].name}, " } else { by[i].name.clone() }
-            v.row_ix(i, ui.Box { w: if fit { .Fixed { pt: v.measure_text(name, ui.Font.sized(15.0, SEMI)) + 4.0 } } else { .Fill }, style: link }) { mut v =>
-                if !by[i].id.is_empty() { v.on_click(.Nav(.Artist(by[i].id.clone()))) }
+            v.stack_ix(i, ui.Box { w: if fit { .Fixed { pt: v.measure_text(name, ui.Font.sized(15.0, SEMI)) + 4.0 } } else { .Fill }, style: link }) { mut v =>
                 one_in(mut v, "t", name, look.ink, 15.0, SEMI)
+                if !by[i].id.is_empty() {
+                    v.on_click(.Nav(.Artist(by[i].id.clone())))
+                    underline(mut v, look.ink, std.num.min(v.measure_text(if fit { by[i].name } else { name }, ui.Font.sized(15.0, SEMI)), room))
+                }
             }
         }
     }
 }
 
+/// The box `id` of a field that searches: it lights up under the pointer, and the ring of the focus of `field` goes round it.
+pub fn find_box(s: State, mut v: ui.View<Msg>, id: ui.Id, field: str, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(if v.hover_within(id) { s.look.line } else { s.look.raised }), radius, focus_for: id.child(field) })
+}
+
 priv fn filter_field(s: State, mut v: ui.View<Msg>, label: str, w: f32 = 230.0) {
-    let box = v.style(ui.Style { bg: .Some(s.look.raised), radius: 10.0 })
+    let box = find_box(s, mut v, v.scope_id().child("filter"), "f", 10.0)
     v.row("filter", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 4.0, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         draw_icon(mut v, "i", .Search, 17.0, s.look.ink)
-        let words = v.style(ui.Style { bg: .Some(s.look.raised), color: .Some(if s.filter.is_empty() { s.look.muted } else { s.look.ink }), pad: ui.Insets.xy(6.0, 4.0), font: ui.Font.sized(13.0, REGULAR) })
-        v.field("f", label, s.filter, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: words }) { move t => .Filter(t) }
+        let words = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.view.filter.is_empty() { s.look.muted } else { s.look.ink }), pad: ui.Insets.xy(6.0, 4.0), font: ui.Font.sized(13.0, REGULAR) })
+        v.field("f", label, s.view.filter, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: words }) { move t => .Filter(t) }
         typing(mut v)
     }
 }
@@ -233,30 +227,34 @@ priv fn track_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
             if at.first == 0 && p.place is .Search(_) {
                 v.col("head", ui.Box { h: .Fixed { pt: SEARCH_HEAD_H } }) { mut v =>
                     v.col("top", ui.Box { h: .Fixed { pt: PHEAD_H }, justify: .Center }) { mut v => page_head(s, mut v, page_title(s.look, p)) }
-                    let names = tabs_of(s.look, p)
+                    let names = [t.0.clone() for t in tabs_of(s.look, p)]
                     if names.len() > 2 { tab_bar(s, names, mut v, 0.0) } else { v.spacer("tabs", .Fill, .Fixed { pt: 57.0 }) }
                     head_columns(s, mut v, cols, song, pinned)
                 }
             } else if at.first == 0 && p.place is .Taste { .. } {
                 v.col("head", ui.Box { h: .Fixed { pt: TASTE_HEAD_H } }) { mut v =>
                     taste_head(s, p, mut v)
-                    if p.tracks.is_empty() { say(mut v, "none", s.look.tr(if s.loading { "Loading…" } else { "There are no songs here." }), s.look.muted, 15.0) } else { head_columns(s, mut v, cols, song, pinned) }
+                    if p.tracks.is_empty() { say(mut v, "none", s.look.tr(if s.nav.loading { "Loading…" } else { "There are no songs here." }), s.look.muted, 15.0) } else { head_columns(s, mut v, cols, song, pinned) }
                 }
             } else if at.first == 0 {
                 v.col("head", ui.Box { h: .Fixed { pt: s.head_h() }, pad: ui.Insets { left: 0.0, top: if p.place == .History { 0.0 } else { 24.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
                     if p.place == .History { plain_head(s, p, p.tracks.len(), mut v) } else { hero(s, p, mut v) }
                     if p.tracks.is_empty() {
-                        say(mut v, "none", s.look.tr("There are no songs here yet."), s.look.muted, 15.0)
+                        empty(mut v, s.look, .Words, s.look.tr("There are no songs here yet."), match p.place {
+                            .Loved => s.look.tr("The songs whose heart you press show here."),
+                            .Playlist(id) => if s.is_mine(id) { s.look.tr("Add them from the menu of any song, or drag them onto the playlist.") } else { "" },
+                            _ => "",
+                        })
                     } else if s.rows() == 0 {
-                        say(mut v, "none", s.look.tr(if s.fetching_more { "Searching the rest of the list…" } else { "Nothing matches your search." }), s.look.muted, 15.0)
+                        say(mut v, "none", s.look.tr(if s.nav.fetching_more { "Searching the rest of the list…" } else { "Nothing matches your search." }), s.look.muted, 15.0)
                     } else {
                         head_columns(s, mut v, cols, song, pinned)
                     }
                 }
             }
             for i in first..end {
-                if s.heading(i) is .Some(age) {
-                    v.row_ix(i + 1, ui.Box { h: .Fixed { pt: TRACK_H }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => one_in(mut v, "t", age, s.look.ink, 14.0, SEMI) }
+                if s.heading(i) is .Some(name) {
+                    v.row_ix(i + 1, ui.Box { h: .Fixed { pt: TRACK_H }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => one_in(mut v, "t", name, s.look.ink, 14.0, SEMI) }
                 } else if cols.grip {
                     let row = s.shown_at(i, false)
                     track_row(s, mut v, row, row + 1, p.tracks[row], cols)
@@ -264,17 +262,17 @@ priv fn track_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
             }
             if dragged_away(s, first, end, false) is .Some(i) { if cols.grip && i < p.tracks.len() { track_row(s, mut v, i, i + 1, p.tracks[i], cols, 0.0) } }
             // Last, as the list wants what stays at its top.
-            if pinned { column_names(s, mut v, cols, song) }
+            if pinned { column_names(s, mut v, cols, song, true) }
         }
         wheel(mut v)
-        moving_bar(s, mut v, view, s.max_scroll(), std.num.min(s.scroll, s.max_scroll())) { r => .ScrollTo(r) }
+        moving_bar(s, mut v, view, s.max_scroll(), s.page_scroll()) { r => .ScrollTo(r) }
     }
 }
 
 /// The names of the columns at the foot of a heading. While they are pinned, only their room.
 priv fn head_columns(s: State, mut v: ui.View<Msg>, cols: Columns, first: str, pinned: bool) {
     v.spacer("fill", .Fill, .Fill)
-    if pinned { v.spacer("columns", .Fill, .Fixed { pt: STICKY_H }) } else { column_names(s, mut v, cols, first) }
+    if pinned { v.spacer("columns", .Fill, .Fixed { pt: STICKY_H }) } else { column_names(s, mut v, cols, first, false) }
     v.spacer("under", .Fill, .Fixed { pt: COLS_GAP })
 }
 
@@ -282,23 +280,23 @@ priv fn head_columns(s: State, mut v: ui.View<Msg>, cols: Columns, first: str, p
 priv fn column_name(s: State, mut v: ui.View<Msg>, key: str, name: str, by: By, w: ui.Sizing) {
     let link = v.style(ui.Style { hover_bg: .None, ..hit_style(s.look, .None, 4.0) })
     v.row(key, ui.Box { w, h: .Fixed { pt: 32.0 }, gap: 4.0, align: .Center, style: link }) { mut v =>
-        if !(s.place is .Taste { .. }) {
+        if !(s.view.place is .Taste { .. }) {
             space_key(mut v, s.look, v.scope_id(), .Sort(by))
             v.on_click(.Sort(by))
             v.describe_click_label(s.look.fill("Sort by {}", [if name.is_empty() { s.look.tr("LENGTH") } else { name.clone() }]))
         }
-        let (here, down) = if s.sort is .Some((on, down)) { (on == by, down) } else { (false, false) }
-        let over = !(s.place is .Taste { .. }) && v.hover_within(v.scope_id())
+        let (here, down) = if s.view.sort is .Some((on, down)) { (on == by, down) } else { (false, false) }
+        let over = !(s.view.place is .Taste { .. }) && v.hover_within(v.scope_id())
         let color = if here || over { s.look.ink } else { s.look.muted }
         if name.is_empty() { draw_icon(mut v, "i", .Clock, 18.0, color) } else { v.text("t", name, text_style(mut v, color, 12.0, REGULAR)) }
         if here { v.text("way", if down { "↓" } else { "↑" }, text_style(mut v, color, 12.0, SEMI)) }
     }
 }
 
-priv fn column_names(s: State, mut v: ui.View<Msg>, cols: Columns, first: str) {
+priv fn column_names(s: State, mut v: ui.View<Msg>, cols: Columns, first: str, pinned: bool) {
     let look = s.look
-    // Opaque: when pinned the rows go under it.
-    v.col("columns", ui.Box { h: .Fixed { pt: STICKY_H }, style: v.style(ui.Style { bg: .Some(look.bg) }) }) { mut v =>
+    // When pinned the rows go under it; if not, the colour of the page shows through.
+    v.col("columns", ui.Box { h: .Fixed { pt: STICKY_H }, style: v.style(ui.Style { bg: if pinned { .Some(look.bg) } else { .None } }) }) { mut v =>
     v.row("names", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center }) { mut v =>
         if cols.grip && !s.narrow() { v.spacer("g", .Fixed { pt: 20.0 }, .Fixed { pt: 1.0 }) }
         column_name(s, mut v, "t", first, .Song, .Fill)
@@ -319,64 +317,14 @@ priv fn wheel(mut v: ui.View<Msg>) {
     }
 }
 
-/// The scrollbar of what fills the window: it shows only while that moves, and keeps its place.
-pub fn moving_bar(s: State, mut v: ui.View<Msg>, view: f32, most: f32, at: f32, send: fn(f32) -> Msg) {
-    if most <= 0.0 { return }
-    let bar = v.spring("bar", if s.moving { 1.0 } else { 0.0 }, motion.SETTLE)
-    let fade = v.style(ui.Style { opacity: std.num.min(bar, 1.0), group_opacity: true })
-    v.row("over", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: view }, style: fade }) { mut v => if bar > 0.01 { scrollbar(mut v, s.look, view, most, at, send) } }
-}
-
-/// Something of any height, drawn at `y` on its way to `at`, that scrolls under its bar. The wheel says how tall it is.
-pub fn slide(s: State, mut v: ui.View<Msg>, key: str, view: f32, most: f32, at: f32, y: f32, gap: f32, by: fn(f32, f32) -> Msg, to: fn(f32) -> Msg, body: (mut ui.View<Msg>) -> ()) {
-    v.stack(key, ui.Box { h: .Fixed { pt: view }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
-        let clip = v.style(ui.Style { clip_children: true })
-        v.list("list", ui.Box { h: .Fill, style: clip }, ui.ListAt { first: 0, end: 1, anchor: 0, top: -y, sticky: .None, count: 1 }) { mut v =>
-            v.col("all", ui.Box { gap }) { mut v => body(mut v) }
-            // Measured before the wheel turns over a button, which cannot tell.
-            let unknown = s.panel == .Closed && s.layout() == .Shelves
-            v.on_input { move ev =>
-                match ev.kind {
-                    .Wheel { dy, .. } => .Send(by(dy, ev.rect.h)),
-                    .Move => if unknown && s.tall != ev.rect.h { .Send(.Tall(ev.rect.h)) } else { .Pass },
-                    _ => .Pass,
-                }
-            }
-        }
-        v.row("side", ui.Box { h: .Fill, justify: .End }) { mut v => moving_bar(s, mut v, view, most, at, to) }
-    }
-}
-
-/// A page of sections.
-pub fn sections(s: State, mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
-    let most = s.max_scroll()
-    let y = glide(s, mut v)
-    slide(s, mut v, key, s.list_view().0, most, std.num.min(s.scroll, most), y, 0.0, { by, tall => .SlideBy { by, tall } }, { r => .ScrollTo(r) }, body)
-}
-
-/// Beside a part `view` high that stands at `at` of `most`.
-pub fn scrollbar(mut v: ui.View<Msg>, look: Look, view: f32, most: f32, at: f32, send: fn(f32) -> Msg) {
-    if most <= 0.0 { return }
-    let thumb = std.num.max(view * view / (view + most), 32.0)
-    let top = at / most * (view - thumb)
-    v.col("bar", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: view } }) { mut v =>
-        v.on_drag { e => .Some(send((e.y - e.rect.y - thumb / 2.0) / (view - thumb))) }
-        v.describe_range(top, 0.0, view - thumb, true, true)
-        v.describe(0, look.tr("Scroll the list"))
-        v.spacer("above", .Fill, .Fixed { pt: top })
-        let st = v.style(ui.Style { bg: .Some(look.line), radius: 4.0 })
-        v.rect("thumb", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: thumb }, style: st })
-    }
-}
-
 /// Sing it, love it, and the rest. Not `shown`, each keeps its room, and a heart that is given stays.
 /// A narrow page has only the dots, and the heart of a favourite: their menu has the rest.
 pub fn row_buttons(s: State, mut v: ui.View<Msg>, t: model.Track, shown: bool = true, row: Option<u64> = .None) {
-    if t.stream.is_empty() {
+    if t.is_song() {
         let narrow = s.narrow()
-        if !narrow { if shown { icon_button(mut v, s.look, "sing", s.look.tr("Listen with lyrics"), .Mic, s.look.ink, .Sing(t.clone()), row) } else { v.spacer("no_sing", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }) } }
-        if s.account.is_some() && (!narrow || t.loved) {
-            if shown || t.loved { love_button(mut v, s.look, t, row) } else { v.spacer("no_love", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }) }
+        if !narrow { if shown { icon_button(mut v, s.look, "sing", s.look.tr("Listen with lyrics"), .Mic, s.look.ink, .Words(.Sing(t.clone())), row) } else { v.spacer("no_sing", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }) } }
+        if s.lib.account.is_some() && (!narrow || s.loved(t)) {
+            if shown || s.loved(t) { love_button(s, mut v, t, row) } else { v.spacer("no_love", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }) }
         }
     }
     if shown { dots_button(mut v, s.look, t, row) } else { v.spacer("no_dots", .Fixed { pt: 32.0 }, .Fixed { pt: 32.0 }) }
@@ -395,11 +343,11 @@ pub fn name_line(mut v: ui.View<Msg>, look: Look, name: str, color: ui.Color, ex
 /// Row `i` of its page, shown in the place `slot` of the list.
 priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, slot: u64, t: model.Track, cols: Columns, h: f32 = TRACK_H) {
     let playing = if s.playing.track is .Some(x) { x.id == t.id } else { false }
-    let picked = s.picked.contains(i)
-    let asked = if s.over is .Song { track, .. } { track.id == t.id } else { false }
+    let picked = s.nav.picked.contains(i)
+    let asked = if s.over is .Menu { of: .Song(track), .. } { track.id == t.id } else { false }
     let shown = picked || asked || v.hover_within(v.scope_id().index(slot))
     let rest = if cols.grip { drag_style(s, i, false) } else { hit_style(s.look, .None, 12.0) }
-    let st = v.style(if picked { ui.Style { bg: .Some(s.look.raised), ..rest } } else { ui.Style { hover_bg: .Some(s.look.surface), ..rest } })
+    let st = v.style(if picked { ui.Style { bg: .Some(s.look.raised), border: if s.nav.drag.is_some() { rest.border } else { .Some(s.look.line) }, ..rest } } else { rest })
     let name = if !t.playable { s.look.muted } else if playing { s.look.ember } else { s.look.ink }
     let more = if playing { s.look.ember } else { s.look.ink }
     v.row_ix(slot, ui.Box { h: .Fixed { pt: h }, gap: 12.0, align: .Center, style: st, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
@@ -407,7 +355,7 @@ priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, slot: u64, t: model.Tra
         // From the keyboard, with the focus on the row.
         v.on_click(.PlayRow(i))
         let (none, shift, alt) = (ui.Mods {}, ui.Mods { shift: true }, ui.Mods { opt: true })
-        if picked && s.picked.len() > 1 { v.on_key(.Enter, none, .PlayPicked) }
+        if picked && s.nav.picked.len() > 1 { v.on_key(.Enter, none, .PlayPicked) }
         for (key, by) in [(ui.KeyIn.Up, -1i64), (ui.KeyIn.Down, 1i64), (ui.KeyIn.Home, -1000000i64), (ui.KeyIn.End, 1000000i64)] {
             v.on_key(key, none, .PickStep { row: i, by, range: false })
             v.on_key(key, shift, .PickStep { row: i, by, range: true })
@@ -418,18 +366,21 @@ priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, slot: u64, t: model.Tra
         }
         // A narrow page drags by the row.
         if cols.grip && !s.narrow() { grip(s, mut v, i, false) }
-        track_art(s, mut v, t, playing, 40.0)
+        row_art(s, mut v, t, i, false)
         v.col("t", ui.Box { gap: 1.0 }) { mut v =>
-            name_line(mut v, s.look, if cols.numbers { "${i + 1}. ${t.title}" } else { t.title }, name, t.explicit, s.look.muted)
+            name_line(mut v, s.look, t.title, name, t.explicit, s.look.muted)
             if !t.playable { one(mut v, "a", s.look.tr("Not available in your country"), s.look.muted, 13.0) } else if !cols.names && !cols.numbers && !cols.day { one(mut v, "a", t.by(), s.look.muted, 13.0) }
         }
         v.row("acts", ui.Box { w: .Hug, gap: if s.narrow() { 0.0 } else { 8.0 } }) { mut v => row_buttons(s, mut v, t, shown, .Some(i)) }
         if cols.names { v.col("ar", ui.Box { w: .Fixed { pt: NAMES_W } }) { mut v => by_line(mut v, s.look, "t", t, more, 14.0, NAMES_W) } }
         if cols.album {
             let link = v.style(ui.Style { hover_bg: .None, ..hit_style(s.look, .None, 4.0) })
-            v.row("al", ui.Box { w: .Fixed { pt: NAMES_W }, style: link }) { mut v =>
-                if !t.album_id.is_empty() { v.on_click(.Nav(.Album(t.album_id.clone()))) }
+            v.stack("al", ui.Box { w: .Fixed { pt: NAMES_W }, style: link }) { mut v =>
                 one(mut v, "t", t.album, more, 14.0)
+                if !t.album_id.is_empty() {
+                    v.on_click(.Nav(.Album(t.album_id.clone())))
+                    underline(mut v, more, std.num.min(v.measure_text(t.album, ui.Font.sized(14.0, REGULAR)), NAMES_W))
+                }
             }
         }
         if cols.day { v.col("day", ui.Box { w: .Fixed { pt: DAY_W } }) { mut v => say(mut v, "t", t.added, s.look.muted, 14.0) } }
@@ -437,22 +388,11 @@ priv fn track_row(s: State, mut v: ui.View<Msg>, i: u64, slot: u64, t: model.Tra
         if cols.drop { icon_button(mut v, s.look, "x", drop_word(s), .Close, s.look.ink, .Ban { id: t.id.clone(), artist: false }) }
     }
     // A press that is answered here starts no drag: the plain first one is let through, and picks when it ends where it began.
-    v.on_input { move ev =>
-        if menu_point(ev) is .Some((x, y)) { return .Send(.RowMenu { row: i, x, y }) }
-        match ev.kind {
-            .Down { button, clicks } => match button {
-                .Right => .Send(.RowMenu { row: i, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
-                .Left => if ev.mods.cmd || ev.mods.shift { .Send(.PickRow { row: i, more: ev.mods.cmd, range: ev.mods.shift }) } else if clicks == 2 { .Send(.PlayRow(i)) } else { .Pass },
-                _ => .Pass,
-            },
-            .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
-            _ => .Pass,
-        }
-    }
+    v.on_input { move ev => row_event(ev, i, false) }
 }
 
 /// What taking something from this list of the recommendations does.
-priv fn drop_word(s: State) -> str { s.look.tr(if s.tab == 1 { "Recommend again" } else { "Don't recommend" }) }
+priv fn drop_word(s: State) -> str { s.look.tr(if s.view.tab == 1 { "Recommend again" } else { "Don't recommend" }) }
 
 /// The two lists of the recommendations, and over the songs the way to the artists.
 priv fn taste_head(s: State, p: model.Page, mut v: ui.View<Msg>) {
@@ -488,45 +428,79 @@ priv fn profile_head(s: State, p: model.Page, n: u64, mut v: ui.View<Msg>) {
         v.col("names", ui.Box { gap: 4.0 }) { mut v =>
             v.text_box("title", p.title, .Fill, .Fixed { pt: 44.0 }, text_style(mut v, s.look.ink, if s.narrow() { 28.0 } else { 36.0 }, BLACK))
             one(mut v, "sub", p.subtitle, s.look.ink, 15.0)
-            if p.place is .Profile(id) && s.account is .Some(me) && !id.is_empty() && id != me.id {
+            if p.place is .Profile(id) && s.lib.account is .Some(me) && !id.is_empty() && id != me.id {
                 v.row("acts", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                    pill(mut v, s.look, "follow", s.look.tr(if p.saved { "Unfollow" } else { "Follow" }), if p.saved { .Check } else { .Plus }, !p.saved, .Save { place: p.place.clone(), on: !p.saved })
+                    pill(mut v, s.look, "follow", s.look.keep_word(p.place, p.saved), if p.saved { .Check } else { .Plus }, !p.saved, .Save { place: p.place.clone(), on: !p.saved })
                 }
             }
         }
     }
     v.spacer("gap", .Fill, .Fixed { pt: 12.0 })
-    tab_bar(s, tabs_of(s.look, p), mut v, 0.0)
+    tab_bar(s, [t.0.clone() for t in tabs_of(s.look, p)], mut v, 0.0)
     v.row("find", ui.Box { h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
-        one(mut v, "none", if n > 0 { "" } else { s.look.tr(if s.filter.is_empty() { "There is nobody here yet." } else { "Nobody matches your search." }) }, s.look.muted, 15.0)
+        one(mut v, "none", if n > 0 { "" } else { s.look.tr(if s.view.filter.is_empty() { "There is nobody here yet." } else { "Nobody matches your search." }) }, s.look.muted, 15.0)
         filter_field(s, mut v, s.look.tr("Search"))
     }
 }
 
-/// The cover of a track, with the red disc on the one that plays.
-pub fn track_art(s: State, mut v: ui.View<Msg>, t: model.Track, playing: bool, side: f32) {
+/// The cover of a track, with the red disc on the one that plays, its bars moving, and on the one a press would play.
+priv fn track_art(s: State, mut v: ui.View<Msg>, t: model.Track, playing: bool, side: f32, over: bool) {
     v.stack("c", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { mut v =>
         cover(s, mut v, "c", t.cover, THUMB, side, 7.0)
-        if playing {
-            v.row("o", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                let disc = v.style(ui.Style { bg: .Some(s.look.accent), radius: 16.0 })
-                v.row("d", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: disc }) { mut v =>
-                    draw_icon(mut v, "i", if s.playing.on { .Pause } else { .Play }, 15.0, s.look.on)
-                }
-            }
+        if playing || over { art_disc(s, mut v, if playing && !over { s.bars_icon() } else if playing && s.playing.on { .Pause } else { .Play }) }
+    }
+}
+
+priv fn art_disc(s: State, mut v: ui.View<Msg>, icon: Icon) {
+    v.row("o", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let disc = v.style(ui.Style { bg: .Some(s.look.accent), hover_bg: .Some(s.look.ember), inherit_hover: true, radius: 16.0 })
+        v.row("d", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: disc }) { mut v => draw_icon(mut v, "i", icon, 15.0, s.look.on) }
+    }
+}
+
+/// The cover of row `i` of the page or of the queue, or in an album, where it would be the same in all, its number: a press on it plays the song, or stops the one that plays, and a drag takes the row.
+pub fn row_art(s: State, mut v: ui.View<Msg>, t: model.Track, i: u64, queue: bool) {
+    let number = !queue && s.view.place is .Album(_)
+    let id = v.scope_id().child("c")
+    let playing = if queue { i == s.queue_at } else if s.playing.track is .Some(x) { x.id == t.id } else { false }
+    let on = playing && s.playing.on
+    let over = s.nav.drag.is_none() && t.playable && v.hover_within(v.scope_id())
+    v.stack("c", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 } }) { mut v =>
+        // Here whether it shows or not: a drag ends with what it began on. The keyboard has Enter on the row.
+        let msg: Msg = if playing { .Toggle } else if queue { .Jump(i) } else { .PlayRow(i) }
+        v.on_drag { e => if queue && playing { if e.kind is .End { drag_step(s, i, queue, e, .Some(msg.clone())) } else { .None } } else { drag_step(s, i, queue, e, .Some(msg.clone())) } }
+        if !number { cover(s, mut v, "c", t.cover, THUMB, 40.0, 7.0) }
+        if playing || over { art_disc(s, mut v, if playing && !over { s.bars_icon() } else if playing && s.playing.on { .Pause } else { .Play }) } else if number {
+            v.row("n", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => say(mut v, "n", "${if t.number > 0 { t.number } else { i + 1 }}", s.look.muted, 15.0) }
         }
+    }
+    let label = if over { s.look.tr(if on { "Pause" } else { "Play" }) } else { "" }
+    v.on_input { move ev =>
+        if ev.kind is .Move && !label.is_empty() { return .Send(.Hint(Tip { id, label: label.clone(), x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h })) }
+        // The first press has already played it.
+        if ev.kind is .Down { button: .Left, clicks } && clicks == 2 { return .Send(.Nothing) }
+        row_event(ev, i, queue)
+    }
+}
+
+/// What a row of songs hears besides its drag: two presses play it, the right one asks for its menu, and the wheel is the list's.
+pub fn row_event(ev: ui.InputEvent, i: u64, queue: bool) -> ui.Reply<Msg> {
+    let (x, y) = (ev.rect.x + ev.x, ev.rect.y + ev.y)
+    if menu_point(ev) is .Some((x, y)) { return .Send(if queue { .Over(.Menu { of: .Queued(i), x, y }) } else { .RowMenu { row: i, x, y } }) }
+    match ev.kind {
+        .Down { button, clicks } => match button {
+            .Right => .Send(if queue { .RightAt { x, y } } else { .RowMenu { row: i, x, y } }),
+            .Left => if !queue && (ev.mods.cmd || ev.mods.shift) { .Send(.PickRow { row: i, more: ev.mods.cmd, range: ev.mods.shift }) } else if clicks == 2 { .Send(if queue { .Jump(i) } else { .PlayRow(i) }) } else { .Pass },
+            _ => .Pass,
+        },
+        .Wheel { dy, .. } => .Send(.Roll { by: dy, x, y }),
+        _ => .Pass,
     }
 }
 
 /// Mixes, moods and stations play; the rest, and Deezer's lists for the person, are gone to.
 priv fn lead(c: model.Card) -> Msg {
-    let plays = if c.place is .Mix(of) { !std.text.starts_with(of, "smart:") } else { false }
-    if plays { .PlayPlace(c.place.clone()) } else { .Nav(c.place.clone()) }
-}
-
-/// What the round button on a card plays.
-fn sound_of(p: model.Place) -> Option<model.Place> {
-    match p { .Album(_) | .Playlist(_) | .Loved | .Show(_) | .Mix(_) => .Some(p.clone()), .Artist(id) => .Some(.Mix("artist:$id")), _ => .None }
+    if c.place is .Mix(of) && !(of is .Smart(_)) { .PlayPlace(c.place.clone()) } else { .Nav(c.place.clone()) }
 }
 
 /// What a button of a card needs beside its press: its name under the pointer, the wheel, and the card's menu.
@@ -536,11 +510,11 @@ priv fn card_input(mut v: ui.View<Msg>, key: str, label: str, c: model.Card) {
     let over = v.hover_within(id)
     v.on_input { move ev =>
         if tabbed(ev, id, over) is .Some(m) { return .Send(m) }
-        if menu_point(ev) is .Some((x, y)) { return .Send(.Over(.Card { card: card.clone(), x, y })) }
+        if menu_point(ev) is .Some((x, y)) { return .Send(.Over(.Menu { of: .Card(card.clone()), x, y })) }
         match ev.kind {
             .Move => if label.is_empty() { .Pass } else { .Send(.Hint(Tip { id, label: label.clone(), x: ev.rect.x, y: ev.rect.y, w: ev.rect.w, h: ev.rect.h })) },
             .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
-            .Down { button: .Right, .. } => .Send(.Over(.Card { card: card.clone(), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })),
+            .Down { button: .Right, .. } => .Send(.Over(.Menu { of: .Card(card.clone()), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })),
             _ => .Pass,
         }
     }
@@ -559,27 +533,30 @@ priv fn white_button(mut v: ui.View<Msg>, look: Look, key: str, label: str, icon
 
 priv fn card(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card, h: f32) {
     let over = v.hover_within(v.id_at("card", i))
+    let art = s.art_w()
     let st = v.style(ui.Style { hover_bg: .Some(s.look.surface), pressed_bg: .Some(s.look.raised), ..hit_style(s.look, .None, 14.0) })
-    v.col_at("card", i, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: h - 8.0 }, gap: 2.0, style: st, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
+    v.col_at("card", i, ui.Box { w: .Fixed { pt: art + CARD_PAD * 2.0 }, h: .Fixed { pt: h - 8.0 }, gap: 2.0, style: st, pad: ui.Insets.all(CARD_PAD) }) { mut v =>
         v.on_click(lead(c))
-        if !measured(s) { menu_key(mut v, .Over(.Card { card: c.clone(), x: 0.0, y: 0.0 })) }
+        if !measured(s) { menu_key(mut v, .Over(.Menu { of: .Card(c.clone()), x: 0.0, y: 0.0 })) }
         v.describe_click_label(c.title)
-        v.stack("art", ui.Box { w: .Fixed { pt: ART_W }, h: .Fixed { pt: ART_W } }) { mut v =>
-            cover(s, mut v, "c", c.cover, CARD, ART_W, if c.round { ART_W / 2.0 } else { 8.0 })
-            if over {
-                v.row("acts", ui.Box { h: .Fill, align: .End, gap: 6.0, justify: if c.round { .Center } else { .Start }, pad: ui.Insets.all(if c.round { 0.0 } else { 8.0 }) }) { mut v =>
-                    if sound_of(c.place) is .Some(p) {
-                        let on = s.flowing(p) && s.playing.on
-                        play_box(mut v, s.look, "play", 38.0, on, .PlayPlace(p))
+        v.stack("art", ui.Box { w: .Fixed { pt: art }, h: .Fixed { pt: art } }) { mut v =>
+            cover(s, mut v, "c", c.cover, CARD, art, if c.round { art / 2.0 } else { 8.0 })
+            let here = s.flowing(c.place)
+            if over || here {
+                v.row("acts", ui.Box { h: .Fill, style: v.style(ui.Style { fade_enter: true, enter_dy: 6.0 }), align: .End, gap: 6.0, justify: if c.round { .Center } else { .Start }, pad: ui.Insets.all(if c.round { 0.0 } else { 8.0 }) }) { mut v =>
+                    if sound_of(c.place).is_some() {
+                        let on = here && s.playing.on
+                        play_box(mut v, s.look, "play", 38.0, on, .PlayPlace(c.place.clone()), .None, if over { .None } else { .Some(s.bars_icon()) })
                         card_input(mut v, "play", s.look.tr(if on { "Pause" } else { "Play" }), c)
                     }
-                    if c.mine && s.account.is_some() {
+                    if !over { return }
+                    if c.mine && s.lib.account.is_some() {
                         if c.place is .Playlist(id) { white_button(mut v, s.look, "delete", s.look.tr("Delete playlist"), .Trash, c, .Over(.DeleteList { id: id.clone(), name: c.title.clone() })) }
                     }
-                    if c.place is .Artist(id) && s.place is .Taste { .. } { white_button(mut v, s.look, "drop", drop_word(s), .Close, c, .Ban { id: id.clone(), artist: true }) } else if s.account.is_some() && !c.mine {
+                    if c.place is .Artist(id) && s.view.place is .Taste { .. } { white_button(mut v, s.look, "drop", drop_word(s), .Close, c, .Ban { id: id.clone(), artist: true }) } else if s.lib.account.is_some() && !c.mine {
                         if c.place is .Album(_) || c.place is .Artist(_) || c.place is .Playlist(_) || c.place is .Show(_) {
-                            let kept = s.kept.contains(c.place)
-                            white_button(mut v, s.look, "save", s.look.tr(if kept { "Remove from your library" } else { "Save to your library" }), if kept { .HeartFull } else { .Heart }, c, .Save { place: c.place.clone(), on: !kept }, if kept { look_of(s.tone, true, s.look.lang).ember } else { black() })
+                            let kept = s.lib.kept.contains(c.place)
+                            white_button(mut v, s.look, "save", s.look.keep_word(c.place, kept), if kept { .HeartFull } else { .Heart }, c, .Save { place: c.place.clone(), on: !kept }, if kept { look_of(s.set.tone, true, s.look.lang).ember } else { black() })
                         }
                     }
                     white_dots(mut v, s.look, s.look.tr("More options"), c)
@@ -589,9 +566,9 @@ priv fn card(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card, h: f32) {
         v.spacer("air", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
         let align: ui.TextAlign = if c.round { .Center } else { .Left }
         let small = v.style(ui.Style { color: .Some(s.look.muted), font: ui.Font.aligned(13.0, REGULAR, align) })
-        v.text_box("t", c.title, .Fixed { pt: ART_W }, .Fixed { pt: 21.0 }, v.style(ui.Style { color: .Some(s.look.ink), font: ui.Font.aligned(15.0, SEMI, align) }))
-        if !c.sub.is_empty() { v.text_box("s", c.sub, .Fixed { pt: ART_W }, .Fixed { pt: 18.0 }, small) }
-        if !c.note.is_empty() { v.text_box("n", c.note, .Fixed { pt: ART_W }, .Fixed { pt: 18.0 }, small) }
+        v.text_box("t", c.title, .Fixed { pt: art }, .Fixed { pt: 21.0 }, v.style(ui.Style { color: .Some(s.look.ink), font: ui.Font.aligned(15.0, SEMI, align) }))
+        if !c.sub.is_empty() { v.text_box("s", c.sub, .Fixed { pt: art }, .Fixed { pt: 18.0 }, small) }
+        if !c.note.is_empty() { v.text_box("n", c.note, .Fixed { pt: art }, .Fixed { pt: 18.0 }, small) }
         if c.explicit {
             v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
             badge(mut v, s.look, "e", "EXPLICIT", s.look.muted)
@@ -601,13 +578,13 @@ priv fn card(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card, h: f32) {
     if measured(s) { card_input(mut v, "card", "", c) }
 }
 
-priv fn measured(s: State) -> bool { s.layout() != .Shelves || s.tall > 0.0 || s.owed == 0.0 }
+priv fn measured(s: State) -> bool { s.layout() != .Shelves || s.view.tall > 0.0 || s.nav.owed == 0.0 }
 
 /// Opens the card's menu under itself.
 priv fn white_dots(mut v: ui.View<Msg>, look: Look, label: str, c: model.Card) {
     let st = v.style(ui.Style { hover_bg: .Some(white()), pressed_bg: .Some(look.muted), ..hit_style(look, .Some(white()), 19.0) })
     v.row("dots", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
-        opens(mut v, look, label, .Card { card: c.clone(), x: 0.0, y: 0.0 })
+        opens(mut v, look, label, .Menu { of: .Card(c.clone()), x: 0.0, y: 0.0 })
         draw_icon(mut v, "i", .Dots, 17.0, black())
     }
     card_input(mut v, "dots", label, c)
@@ -620,7 +597,7 @@ priv fn tile(s: State, mut v: ui.View<Msg>, i: u64, c: model.Card, w: f32) {
     let st = v.style(hit_style(s.look, .Some(ui.Color.from_rgb(c.color ?? 0x151212, 1.0)), 10.0))
     v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 92.0 }, gap: 4.0, style: st, pad: ui.Insets.all(10.0) }) { mut v =>
         v.on_click(.Nav(c.place.clone()))
-        if !measured(s) { menu_key(mut v, .Over(.Card { card: c.clone(), x: 0.0, y: 0.0 })) }
+        if !measured(s) { menu_key(mut v, .Over(.Menu { of: .Card(c.clone()), x: 0.0, y: 0.0 })) }
         v.describe_click_label(c.title)
         v.col("t", ui.Box { h: .Fill, justify: .End }) { mut v => 
             // The longest word fits whole beside the cover.
@@ -667,50 +644,64 @@ priv fn plain_head(s: State, p: model.Page, n: u64, mut v: ui.View<Msg>) {
 }
 
 priv fn kinds(s: State, mut v: ui.View<Msg>) {
-    chip(mut v, s.look, "all", s.look.tr("All playlists"), s.owned == 0, .Owned(0))
-    chip(mut v, s.look, "own", s.look.tr("Personal"), s.owned == 1, .Owned(1))
-    chip(mut v, s.look, "added", s.look.tr("Added"), s.owned == 2, .Owned(2))
+    chip(mut v, s.look, "all", s.look.tr("All playlists"), s.view.owned == 0, .Owned(0))
+    chip(mut v, s.look, "own", s.look.tr("Personal"), s.view.owned == 1, .Owned(1))
+    chip(mut v, s.look, "added", s.look.tr("Added"), s.view.owned == 2, .Owned(2))
 }
 
 priv fn new_button(s: State, mut v: ui.View<Msg>) { pill(mut v, s.look, "new", s.look.tr("Create"), .Plus, false, .Over(.NewList)) }
 
 priv fn history_acts(s: State, mut v: ui.View<Msg>) {
-    let .Some(p) = s.page else { return }
+    let .Some(p) = s.nav.page else { return }
     if !p.tracks.is_empty() {
         icon_button(mut v, s.look, "shuffle", s.look.tr("Shuffle play"), .Shuffle, s.look.ink, .ShufflePage)
     }
-    if page_rows(s) > 0 { icon_at(mut v, s.look, "more", s.look.tr("More options"), .Dots, .PageMenu { x: 0.0, y: 0.0 }) }
+    if page_rows(s) > 0 { icon_at(mut v, s.look, "more", s.look.tr("More options"), .Dots, .Menu { of: .Page, x: 0.0, y: 0.0 }) }
 }
 
 priv fn grid_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
     let per = s.per_row()
-    let rows = (s.cards.len() + per - 1) / per
+    let rows = (s.nav.cards.len() + per - 1) / per
     let (view, _) = s.list_view()
     // With no cards, the one row says why.
     let at = s.list_from(std.num.max(rows, 1), glide(s, mut v))
     let (first, end) = rows_of(at)
-    let h = s.card_h
+    let h = s.row_h()
     v.row("body", ui.Box { h: .Fixed { pt: view }, style: v.style(ui.Style { fade_enter: true }) }) { mut v =>
         let clip = v.style(ui.Style { clip_children: true })
         v.list("list", ui.Box { h: .Fill, style: clip, pad: ui.Insets.xy(PAD - CARD_PAD, 0.0) }, at) { mut v =>
             if at.first == 0 {
                 if p.place is .Profile(_) || p.place is .Taste { .. } {
-                    v.col("head", ui.Box { h: .Fixed { pt: s.head_h() }, pad: ui.Insets.xy(CARD_PAD, 0.0) }) { mut v => if p.place is .Profile(_) { profile_head(s, p, s.cards.len(), mut v) } else { taste_head(s, p, mut v) } }
+                    v.col("head", ui.Box { h: .Fixed { pt: s.head_h() }, pad: ui.Insets.xy(CARD_PAD, 0.0) }) { mut v => if p.place is .Profile(_) { profile_head(s, p, s.nav.cards.len(), mut v) } else { taste_head(s, p, mut v) } }
                 } else {
-                    v.col("head", ui.Box { h: .Fixed { pt: s.head_h() } }) { mut v => plain_head(s, p, s.cards.len(), mut v) }
+                    v.col("head", ui.Box { h: .Fixed { pt: s.head_h() } }) { mut v => plain_head(s, p, s.nav.cards.len(), mut v) }
                 }
             }
             if rows == 0 {
-                v.row_ix(1, ui.Box { h: .Fixed { pt: 96.0 }, align: .Center, justify: .Center }) { mut v => say(mut v, "none", s.look.tr(if s.loading { "Loading…" } else if s.filter.is_empty() { "There is nothing here yet." } else { "Nothing matches your search." }), s.look.muted, 15.0) }
+                v.col_ix(1, ui.Box { h: .Fixed { pt: 280.0 }, align: .Center }) { mut v => if s.nav.loading { say(mut v, "none", s.look.tr("Loading…"), s.look.muted, 15.0) } else { no_cards(s, mut v) } }
             }
             for r in first..std.num.min(end, rows) {
                 v.row_ix(r + 1, ui.Box { h: .Fixed { pt: h }, gap: CARD_GAP }) { mut v =>
-                    for i in r * per..std.num.min((r + 1) * per, s.cards.len()) { card(s, mut v, i, s.cards[i], h) }
+                    for i in r * per..std.num.min((r + 1) * per, s.nav.cards.len()) { card(s, mut v, i, s.nav.cards[i], h) }
                 }
             }
         }
         wheel(mut v)
-        moving_bar(s, mut v, view, s.max_scroll(), std.num.min(s.scroll, s.max_scroll())) { r => .ScrollTo(r) }
+        moving_bar(s, mut v, view, s.max_scroll(), s.page_scroll()) { r => .ScrollTo(r) }
+    }
+}
+
+/// Why a list of cards has none, and how to get some.
+priv fn no_cards(s: State, mut v: ui.View<Msg>) {
+    if !s.view.filter.is_empty() { empty(mut v, s.look, .Search, s.look.tr("Nothing matches your search."), "", .Some((s.look.tr("Clear the search"), .Filter("")))); return }
+    let nothing = s.look.tr("There is nothing here yet.")
+    let explore: Option<(str, Msg)> = .Some((s.look.tr("Explore"), .Nav(.Channel(model.EXPLORE))))
+    match s.view.place {
+        .Playlists => empty(mut v, s.look, .Grid, nothing, s.look.tr("Create a playlist, or keep one you like with its heart."), .Some((s.look.tr("New playlist"), .Over(.NewList))))
+        .Albums => empty(mut v, s.look, .Album, nothing, s.look.tr("The albums you keep with their heart show here."), explore)
+        .Artists => empty(mut v, s.look, .Artist, nothing, s.look.tr("The artists you keep with their heart show here."), explore)
+        .Podcasts => empty(mut v, s.look, .Podcast, nothing, s.look.tr("The podcasts you keep with their heart show here."), explore)
+        _ => empty(mut v, s.look, .Artist, nothing, "")
     }
 }
 
@@ -725,11 +716,12 @@ priv fn tiles(s: State, k: u64, tracks: Vec<model.Track>, mut v: ui.View<Msg>) {
                 for i in from + r * per..std.num.min(from + (r + 1) * per, end) {
                     let t = tracks[i].clone()
                     let playing = if s.playing.track is .Some(x) { x.id == t.id } else { false }
+                    let over = v.hover_within(v.scope_id().index(i))
                     let st = v.style(hit_style(s.look, .Some(s.look.surface), 8.0))
                     v.row_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 56.0 }, gap: 14.0, align: .Center, style: st }) { mut v =>
-                        v.on_click(.PlayPlace(.Mix("track:${t.id}")))
-                        if !measured(s) { menu_key(mut v, .Over(.Song { track: t.clone(), x: 0.0, y: 0.0 })) }
-                        track_art(s, mut v, t, playing, 52.0)
+                        v.on_click(if playing && !s.playing.ended { .Toggle } else { .PlayPlace(.Mix(.Song(t.id.clone()))) })
+                        if !measured(s) { menu_key(mut v, .Over(.Menu { of: .Song(t.clone()), x: 0.0, y: 0.0 })) }
+                        track_art(s, mut v, t, playing, 52.0, over)
                         v.col("t", ui.Box {}) { mut v =>
                             name_line(mut v, s.look, t.title, if playing { s.look.ember } else { s.look.ink }, t.explicit, s.look.ink)
                             one(mut v, "a", s.look.fill("by {}", [t.by()]), s.look.muted, 13.0)
@@ -738,10 +730,10 @@ priv fn tiles(s: State, k: u64, tracks: Vec<model.Track>, mut v: ui.View<Msg>) {
                     }
                     let song = tracks[i].clone()
                     if measured(s) { v.on_input { move ev =>
-                        if menu_point(ev) is .Some((x, y)) { return .Send(.Over(.Song { track: song.clone(), x, y })) }
+                        if menu_point(ev) is .Some((x, y)) { return .Send(.Over(.Menu { of: .Song(song.clone()), x, y })) }
                         match ev.kind {
                             .Wheel { dy, .. } => .Send(.Roll { by: dy, x: ev.rect.x + ev.x, y: ev.rect.y + ev.y }),
-                            .Down { button: .Right, .. } => .Send(.Over(.Song { track: song.clone(), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })),
+                            .Down { button: .Right, .. } => .Send(.Over(.Menu { of: .Song(song.clone()), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })),
                             _ => .Pass,
                         }
                     } }
@@ -772,7 +764,7 @@ priv fn shelf_head(s: State, mut v: ui.View<Msg>, k: u64, sh: model.Shelf, n: u6
         }
         if sh.more is .Some(p) { word_button(mut v, s.look, "more", s.look.tr("See all"), false, .Nav(p.clone())) }
         v.spacer("air", .Fill, .Fixed { pt: 1.0 })
-        if n > per && !sh.wrap && s.tab == 0 {
+        if n > per && !sh.wrap && s.view.tab == 0 {
             icon_button(mut v, s.look, "left", s.look.tr("Show previous"), .Back, if from == 0 { s.look.line } else { s.look.ink }, .Page { shelf: k, from: if from > per { from - per } else { 0 } })
             icon_button(mut v, s.look, "right", s.look.tr("Show next"), .Right, if end == n { s.look.line } else { s.look.ink }, .Page { shelf: k, from: if end == n { from } else { end } })
         }
@@ -782,7 +774,7 @@ priv fn shelf_head(s: State, mut v: ui.View<Msg>, k: u64, sh: model.Shelf, n: u6
 priv fn shelf(s: State, mut v: ui.View<Msg>, k: u64, sh: model.Shelf) {
     let cards = shelf_cards(s.look, sh)
     let coloured = !cards.is_empty() && cards[0].color.is_some()
-    let whole = sh.wrap || s.tab > 0
+    let whole = sh.wrap || s.view.tab > 0
     let room = s.content_w() - PAD * 2.0
     let across = std.num.max(((room + 12.0) / (TILE_W + 12.0)).to_u64(), 1)
     let tile_w = (room - 12.0 * (across - 1).to_f32()) / across.to_f32()
@@ -795,7 +787,7 @@ priv fn shelf(s: State, mut v: ui.View<Msg>, k: u64, sh: model.Shelf) {
         }
         if cards.is_empty() { return }
         let (from, end): (u64, u64) = if whole { (0, std.num.min(cards.len(), MOST)) } else { s.shown(k, cards.len(), per) }
-        let h = cards_h(cards)
+        let h = cards_h(cards, s.art_w())
         turning(mut v, from, per) { mut v =>
             for r in 0..(end - from + per - 1) / per {
                 let pad = if coloured { ui.Insets.xy(CARD_PAD, 2.0) } else { ui.Insets.xy(0.0, 0.0) }
@@ -811,70 +803,13 @@ priv fn shelf(s: State, mut v: ui.View<Msg>, k: u64, sh: model.Shelf) {
 
 priv const TAB_GAP: f32 = 24.0
 
-/// The tabs that fit: all of them, or a stretch with the one that is open and those beside it, which a press moves along.
-pub fn tabs_shown(widths: Vec<f32>, here: u64, gap: f32, room: f32) -> (u64, u64) {
-    let first: u64 = 0
-    let need = std.num.min(here + 2, widths.len())
-    while first + 1 < need && first < here {
-        let w: f32 = -gap
-        for i in first..need { w += widths[i] + gap }
-        // The one before stays, to go back.
-        if w <= room || first + 1 == here { break }
-        first += 1
-    }
-    let (end, x): (u64, f32) = (first, 0.0)
-    // Less than this of a name says nothing.
-    while end < widths.len() && (end == first || room - x >= std.num.min(widths[end], 40.0)) { x += widths[end] + gap; end += 1 }
-    (first, end)
-}
-
-priv fn tab_bar(s: State, names: Vec<str>, mut v: ui.View<Msg>, pad: f32 = PAD) {
-    // Closer and smaller when they would not fit.
-    let all: f32 = 0.0
-    for n in names { all += v.measure_text(n, ui.Font.sized(15.0, SEMI)) + TAB_GAP }
-    let room = s.content_w() - PAD * 2.0
-    let tight = all - TAB_GAP > room
-    let (size, gap): (f32, f32) = if tight { (13.0, 14.0) } else { (15.0, TAB_GAP) }
-    // The open one, the one before it and the start of the next have to fit.
-    let most = if tight { (room - gap * 2.0 - 40.0) / 2.0 } else { room }
-    let widths = [std.num.min(v.measure_text(n, ui.Font.sized(size, SEMI)) + 2.0, most) for n in names]
-    let (first, end) = tabs_shown(widths, s.tab, gap, room)
-    // What is left for the last one, which may be cut.
-    let used: f32 = 0.0
-    for i in first..end { if i + 1 < end { used += widths[i] + gap } }
-    if end > first { widths[end - 1] = std.num.min(widths[end - 1], room - used) }
-    let (x, w): (f32, f32) = (pad, 0.0)
-    for i in first..end { if i < s.tab { x += widths[i] + gap } else if i == s.tab { w = widths[i] } }
-    v.stack("tabs", ui.Box { h: .Fixed { pt: 44.0 } }) { mut v =>
-        // One line for all of them, which goes from tab to tab. It lies under them, out of the way of a press.
-        let (x, w) = (v.spring("x", x, motion.SNAP), v.spring("w", w, motion.SNAP))
-        v.row("line", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.rect("u", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(s.look.accent) }) })
-        }
-        v.row("names", ui.Box { h: .Fill, gap, pad: ui.Insets.xy(pad, 0.0) }) { mut v =>
-            for i in first..end {
-                let over = v.hover_within(v.scope_id().index(i))
-                let st = v.style(ui.Style { hover_bg: .None, ..hit_style(s.look, .None, 4.0) })
-                v.col_ix(i, ui.Box { w: .Fixed { pt: widths[i] }, h: .Fill, justify: .End, style: st, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v =>
-                    space_key(mut v, s.look, v.scope_id(), .Tab(i))
-                    v.on_click(.Tab(i))
-                    v.text_box("t", names[i], .Fill, .Fixed { pt: size * 1.3 }, text_style(mut v, if i == s.tab || over { s.look.ink } else { s.look.muted }, size, SEMI))
-                }
-                hint_at(mut v, v.scope_id().index(i), "")
-            }
-        }
-    }
-    rule(mut v, s.look, "tabs_edge")
-    v.spacer("tabs_air", .Fill, .Fixed { pt: 12.0 })
-}
-
 priv fn flows(sh: model.Shelf) -> bool {
-    sh.cards.any({ c => c.place == .Flow || (if c.place is .Mix(of) { std.text.starts_with(of, "flow:") } else { false }) })
+    sh.cards.any({ c => c.place is .Flow | .Mix(.Mood(_)) })
 }
 
 priv fn shelf_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
     let artist = if p.place is .Artist(_) { true } else { false }
-    let names = tabs_of(s.look, p)
+    let names = [t.0.clone() for t in tabs_of(s.look, p)]
     sections(s, mut v, "shelves") { mut v =>
         if artist {
             v.col("top", ui.Box { pad: ui.Insets { left: PAD, top: 24.0, right: PAD, bottom: 20.0 } }) { mut v => hero(s, p, mut v) }
@@ -884,15 +819,15 @@ priv fn shelf_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
             v.col("top", ui.Box { h: .Fixed { pt: PHEAD_H }, justify: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v => page_head(s, mut v, page_title(s.look, p)) }
         }
         if p.tracks.is_empty() && p.shelves.is_empty() {
-            v.col("none", ui.Box { pad: ui.Insets.xy(PAD, 0.0) }) { mut v => say(mut v, "t", s.look.tr("No results."), s.look.muted, 15.0) }
+            if p.place is .Search(_) { empty(mut v, s.look, .Search, s.look.tr("No results."), s.look.tr("Check the spelling, or try with fewer words.")) } else { empty(mut v, s.look, .Compass, s.look.tr("There is nothing here yet."), "", .Some((s.look.tr("Retry"), .Retry))) }
             return
         }
         if names.len() > 2 { tab_bar(s, names, mut v) }
-        if !p.tracks.is_empty() && s.tab < 2 {
+        if !p.tracks.is_empty() && s.view.tab < 2 {
             v.col("songs", ui.Box { gap: 16.0, pad: ui.Insets.xy(PAD, 8.0) }) { mut v =>
                 v.row("t", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
                     title(mut v, s.look, "t", s.look.tr(if artist { "Top songs" } else { "Songs" }), 20.0)
-                    if s.tab == 0 && p.tracks.len() > s.top_tracks(p) { word_button(mut v, s.look, "more", s.look.tr("See all"), false, .Tab(1)) }
+                    if s.view.tab == 0 && p.tracks.len() > s.top_tracks(p) { word_button(mut v, s.look, "more", s.look.tr("See all"), false, .Tab(1)) }
                 }
                 let st = v.style(ui.Style { bg: .Some(s.look.surface), radius: 24.0 })
                 v.col("rows", ui.Box { style: st, pad: ui.Insets.all(16.0) }) { mut v =>
@@ -907,7 +842,7 @@ priv fn shelf_page(s: State, p: model.Page, mut v: ui.View<Msg>) {
             for k in shown { if flows(p.shelves[k]) { shelf(s, mut v, k, p.shelves[k]) } }
         }
         for k in shown { if !(p.place == .Home && flows(p.shelves[k])) { shelf(s, mut v, k, p.shelves[k]) } }
-        if s.tab > 1 && s.tab < names.len() && names[s.tab] == s.look.tr("Biography") {
+        if s.tab_shows(p) == .About {
             v.col("about", ui.Box { max_w: 760.0, gap: 12.0, pad: ui.Insets.xy(PAD, 12.0) }) { mut v => say(mut v, "t", p.about, s.look.ink, 15.0) }
         }
     }

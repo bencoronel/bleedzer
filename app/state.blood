@@ -10,21 +10,21 @@ pub struct Painted { pub url: str, pub size: u64, pub rgba: Vec<u8>, pub w: u64,
 /// What the window and the threads beside it talk through. `bell` is the fd they ring after sending to the window,
 /// and `porter` the one to ring after sending an `ask`.
 pub linear struct Lines {
-    pub ask: std.sync.Channel<model.Ask>
-    pub news: std.sync.Channel<model.News>
-    pub deck: std.sync.Channel<model.ToPlayer>
-    pub told: std.sync.Channel<model.Told>
+    pub ask: std.sync.Channel<deezer.Ask>
+    pub news: std.sync.Channel<deezer.News>
+    pub deck: std.sync.Channel<player.ToPlayer>
+    pub told: std.sync.Channel<player.Told>
     pub wants: std.sync.Channel<Want>
     pub painted: std.sync.Channel<Painted>
+    /// New versions, and whether the person wants them.
+    pub updates: std.sync.Channel<Updated>
+    pub wanted: std.sync.Channel<bool>
     pub bell: i32
     pub porter: i32
 }
 
 @derive(Copy, Eq, Show)
 pub enum Screen { SignIn, Main }
-
-@derive(Copy, Eq, Show)
-pub enum Panel { Closed, Words }
 
 /// The settings that are one of a few values.
 @derive(Copy, Eq, Show)
@@ -38,7 +38,11 @@ pub enum By { Song, Artist, Album, Day, Length }
 pub enum Adding { Song(model.Track), Songs(Vec<model.Track>), Picked, Page, Queue }
 
 /// Where they go: after the song that plays, at the end of the queue, or into a playlist, there already or new.
-pub enum Whither { Next, Last, List(str), NewList { title: str, about: str, kind: u64 } }
+pub enum Whither { Next, Last, List(str), NewList { title: str, about: str, privacy: model.Privacy } }
+
+/// Where the pointer last was on the progress line: the share, where the line starts, and how long it is.
+@derive(Copy)
+pub struct Near { pub at: f32 = 0.0, pub left: f32 = 0.0, pub w: f32 = 0.0 }
 
 /// A row on its way: where it was taken from, and where it would fall. `queue` when it is of the queue and not of the page.
 @derive(Copy, Eq, Show)
@@ -47,20 +51,12 @@ pub struct Drag { pub row: u64, pub x: f32, pub y: f32, pub queue: bool = false 
 /// What floats over the window; anything else is out of reach until it closes.
 pub enum Over {
     Nothing, Audio, Profile
-    /// What can be done with a song, beside the point `x`, `y`.
-    Song { track: model.Track, x: f32, y: f32 }
-    /// The playlists they can be added to.
-    AddTo { what: Adding, x: f32, y: f32 }
+    /// A menu, beside the point `x`, `y`; without one, in the middle of the window.
+    Menu { of: Menu, x: f32, y: f32 }
     NewList
-    /// What can be done with the whole page.
-    PageMenu { x: f32, y: f32 }
     DeleteList { id: str, name: str }
-    /// What can be done with a playlist of the sidebar.
-    ListMenu { id: str, name: str, mine: bool, x: f32, y: f32 }
     /// What can be put under "Quick access".
     Quick
-    /// What can be done with something of "Quick access".
-    PinMenu { place: model.Place, x: f32, y: f32 }
     /// The notices, and the colours of the app.
     Bell, Theme
     /// The languages, or the countries, to set the account to one.
@@ -68,33 +64,39 @@ pub enum Over {
     /// What a setting of a few values can be.
     Options { of: Setting, x: f32, y: f32 }
     DropDevice { id: str, name: str }
-    /// What can be done with the songs that are picked, when they are more than one.
-    Picked { x: f32, y: f32 }
-    /// What can be done with an album, an artist, a playlist or a podcast, wherever it is shown.
-    Card { card: model.Card, x: f32, y: f32 }
-    /// What can be done with a row of the queue.
-    Queued { row: u64, x: f32, y: f32 }
     /// The keys and what they do.
     Keys
 }
 
+/// What a menu is of.
+pub enum Menu {
+    Song(model.Track)
+    /// The playlists they can be added to.
+    AddTo(Adding)
+    /// The whole page.
+    Page
+    /// A playlist of the sidebar.
+    List { id: str, name: str, mine: bool }
+    /// Something of "Quick access".
+    Pin(model.Place)
+    /// The songs that are picked, when they are more than one.
+    Picked
+    /// An album, an artist, a playlist or a podcast, wherever it is shown.
+    Card(model.Card)
+    /// A row of the queue.
+    Queued(u64)
+}
+
 /// The highlighted line of a menu and of the one beside it, which is `open` next to line `at`; how far each is scrolled.
-/// `waits` counts the pointer's moves, so that a late opening is known.
+/// `waits` counts the pointer's moves, so that a late opening is known. `home`: the row whose menu is open.
 @derive(Copy)
-pub struct MenuAt { pub at: Option<u64> = .None, pub open: bool = false, pub sub_at: Option<u64> = .None, pub scroll: f32 = 0.0, pub sub_scroll: f32 = 0.0, pub waits: u64 = 0 }
+pub struct MenuAt { pub at: Option<u64> = .None, pub open: bool = false, pub sub_at: Option<u64> = .None, pub scroll: f32 = 0.0, pub sub_scroll: f32 = 0.0, pub waits: u64 = 0, pub home: Option<ui.Id> = .None }
 
 /// The same menu under the point `x`, `y`.
 pub fn Over.beside(o: Over, x: f32, y: f32) -> Over {
     match o {
-        .Song { track, .. } => .Song { track: track.clone(), x, y }
-        .AddTo { what, .. } => .AddTo { what: what.clone(), x, y }
-        .PageMenu { .. } => .PageMenu { x, y }
+        .Menu { of, .. } => .Menu { of: of.clone(), x, y }
         .Options { of, .. } => .Options { of, x, y }
-        .PinMenu { place, .. } => .PinMenu { place: place.clone(), x, y }
-        .ListMenu { id, name, mine, .. } => .ListMenu { id: id.clone(), name: name.clone(), mine, x, y }
-        .Picked { .. } => .Picked { x, y }
-        .Card { card, .. } => .Card { card: card.clone(), x, y }
-        .Queued { row, .. } => .Queued { row, x, y }
         _ => o.clone()
     }
 }
@@ -108,8 +110,88 @@ pub fn draft_of(o: model.Own) -> Draft { Draft { name: o.name.clone(), born: o.b
 /// The name of the button under the pointer, and where that is in the window.
 pub struct Tip { pub id: ui.Id, pub label: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub shown: bool = false }
 
-/// A page that was left, as it stood.
-pub struct Left { pub place: model.Place = .Home, pub scroll: f32 = 0.0, pub tall: f32 = 0.0, pub tab: u64 = 0, pub filter: str = "", pub owned: u64 = 0, pub paged: Map<u64, u64> = Map.new(), pub sort: Option<(By, bool)> = .None }
+/// How a page stands: kept for the ones that were left, to come back to them as they were.
+pub struct PageView {
+    pub place: model.Place = .Home
+    /// How far the virtual list of the page is scrolled, in points.
+    pub scroll: f32 = 0.0
+    /// How tall a page of sections is, as its last move found it.
+    pub tall: f32 = 0.0
+    /// The tab of an artist, a search or a profile, and the list of the recommendations.
+    pub tab: u64 = 0
+    /// What narrows it down.
+    pub filter: str = ""
+    /// Of the playlists: 0 all, 1 made by the person, 2 added.
+    pub owned: u64 = 0
+    /// The first card that shows of each shelf.
+    pub paged: Map<u64, u64> = Map.new()
+    /// The column the songs are sorted by, and whether it goes down.
+    pub sort: Option<(By, bool)> = .None
+}
+
+/// What is known of who is signed in. It goes, whole, when they leave.
+pub struct Library {
+    pub account: Option<model.Account> = .None
+    pub mine: Vec<model.Playlist> = []
+    /// For "Quick access"; read again when they are empty.
+    pub my_albums: Vec<model.Card> = []
+    pub my_artists: Vec<model.Card> = []
+    /// The albums, artists, playlists and podcasts of the library, as far as this knows.
+    pub kept: std.Set<model.Place> = []
+    /// The songs given or taken a heart since the start: the player goes on telling of them as they were.
+    pub hearts: Map<str, bool> = Map.new()
+    pub notices: Vec<model.Notice> = []
+    pub draft: Draft = Draft {}
+    /// What is typed to find a country or a language.
+    pub pick: str = ""
+}
+
+/// The page on screen, those around it, and what is being done with it. It goes, whole, when the person leaves.
+pub struct Nav {
+    pub page: Option<model.Page> = .None
+    pub back: Vec<PageView> = []
+    /// The pages that were gone back from, the nearest last.
+    pub ahead: Vec<PageView> = []
+    /// The other list of the recommendations, while its tab is closed.
+    pub aside: Option<model.Page> = .None
+    /// Pages seen before, to show at once while they are read again; the newest last.
+    pub recent: Vec<model.Page> = []
+    pub loading: bool = false
+    pub fetching_more: bool = false
+    pub error: str = ""
+    /// A turn of the wheel over a card before `tall` is known, for the next one to add.
+    pub owed: f32 = 0.0
+    /// The rows of its tracks that the filter leaves.
+    pub hits: Vec<u64> = []
+    /// Of the recommended songs, the rows that say from when the next ones are. Each repeats the song after it in `hits`.
+    pub heads: Vec<(u64, str)> = []
+    /// The cards of a grid page that the filters leave, and how tall a row of them is.
+    pub cards: Vec<model.Card> = []
+    /// The height of a row of cards without its pictures, which follow the width of the window.
+    pub words_h: f32 = 0.0
+    /// The rows of the page that are picked, and the one a range starts from.
+    pub picked: Vec<u64> = []
+    pub picked_from: u64 = 0
+    /// All of them are to be picked once the whole list is here.
+    pub picking: bool = false
+    /// The page is being added there, once all of it has come.
+    pub gather: Option<Whither> = .None
+    pub drag: Option<Drag> = .None
+    /// Escape let go of it: the pointer, still down, takes nothing more until the next press.
+    pub let_go: bool = false
+    /// Songs on their way to another place in the playlist on screen.
+    pub unsettled: u64 = 0
+    /// The list came meanwhile and was not shown: it is read again once they are settled.
+    pub passed_over: bool = false
+    /// Plays as soon as it arrives, without going to it, and whether in no order.
+    pub play_here: Option<model.Place> = .None
+    pub shuffle_here: bool = false
+    /// Only the last one; the toast offers it while `undo_told`.
+    pub undo: Option<Undo> = .None
+    pub undo_told: bool = false
+    /// `undo` once a later message came: `say` tells only what was set by its own.
+    pub undoable: Option<Undo> = .None
+}
 
 /// What the last thing done took away, to put it back.
 pub enum Undo {
@@ -123,15 +205,64 @@ pub enum Undo {
 
 /// What `on` wants done outside: the loop carries these out.
 pub enum Out {
-    Ask(model.Ask)
-    Deck(model.ToPlayer)
+    Ask(deezer.Ask)
+    Deck(player.ToPlayer)
     /// The pages kept on disk are of nobody now.
     ForgetPages
 }
 
-pub struct State {
-    pub screen: Screen = .SignIn
-    pub account: Option<model.Account> = .None
+/// The person sets the power of the volume's curve, and what the field for it says.
+pub struct Curve { pub own: bool = false, pub text: str = "" }
+
+/// The volume and the progress line, under the pointer and the keys.
+pub struct Bar {
+    /// The volume before it was muted.
+    pub loud: f32 = 0.5
+    /// Its knob is held, so its box stays wherever the pointer goes.
+    pub volume_held: bool = false
+    /// The share shows for a moment after a step of the wheel or the keys; `volume_moves` tells the last.
+    pub volume_moving: bool = false
+    pub volume_moves: u64 = 0
+    /// It was changed from the tray, where only the desktop can show it.
+    pub volume_told: bool = false
+    /// The share of the song the progress line is dragged to: the song goes there when let go.
+    pub seek_held: Option<f32> = .None
+    pub seek_near: Near = Near {}
+}
+
+/// The words, over the whole window when `open`.
+pub struct Words {
+    pub open: bool = false
+    /// The song they are of.
+    pub of: str = ""
+    pub lyrics: Option<model.Lyrics> = .None
+    /// They were asked for, and it could not be known.
+    pub failed: bool = false
+    /// Where the person took the words, and how far they go. They follow the song again once left alone: when `moves` is still the same.
+    pub scroll: f32 = 0.0
+    pub most: f32 = 0.0
+    pub free: bool = false
+    pub moves: u64 = 0
+    /// When the player last said where the song is, and how long ago that was: it says it once a second.
+    pub heard_ns: u64 = 0
+    pub since_ms: u64 = 0
+}
+
+
+/// How the sidebar stands. What the person chose of it is in `State.set`.
+pub struct Side {
+    /// How far it is scrolled, whether it is moving, and how many times it has.
+    pub scroll: f32 = 0.0
+    pub moving: bool = false
+    pub moves: u64 = 0
+    /// Its edge is held.
+    pub held: bool = false
+    /// The tab of what can be put under "Quick access".
+    pub quick_tab: u64 = 0
+}
+
+/// Who is coming in: the sign-in screen, and the session of the last run while it opens.
+pub struct Entry {
     /// Why the session ended, for the sign-in screen.
     pub why: str = ""
     pub signing: bool = false
@@ -143,22 +274,35 @@ pub struct State {
     pub waiting: bool = false
     /// Secret: only ever drawn as dots.
     pub arl: str = ""
-    pub place: model.Place = .Home
-    pub back: Vec<Left> = []
-    /// The pages that were gone back from, the nearest last.
-    pub ahead: Vec<Left> = []
-    pub page: Option<model.Page> = .None
-    pub loading: bool = false
-    /// Pages seen before, to show at once while they are read again; the newest last.
-    pub recent: Vec<model.Page> = []
-    /// Counts the times the page starts at another height: it glides only within one.
-    pub visits: u64 = 0
-    /// Turns while something is waited for, and what stands for it breathes with it.
-    pub beat: bool = false
-    pub fetching_more: bool = false
-    pub error: str = ""
-    /// How far the virtual list of the page is scrolled, in points.
-    pub scroll: f32 = 0.0
+    /// The queue of the last run, until it is known who is here.
+    pub restore: Option<store.SavedQueue> = .None
+}
+
+/// The playlist that is being made, or edited when `id` is not "".
+pub struct ListForm {
+    pub id: str = ""
+    pub name: str = ""
+    pub about: str = ""
+    pub privacy: model.Privacy = .Public
+    /// What a new playlist starts with.
+    pub of: Option<Adding> = .None
+}
+
+pub struct State {
+    /// What the person chose: the loop writes it as soon as it changes.
+    pub set: store.Choices = store.Choices {}
+    pub lib: Library = Library {}
+    pub view: PageView = PageView {}
+    pub nav: Nav = Nav {}
+
+    pub screen: Screen = .SignIn
+    pub entry: Entry = Entry {}
+    /// The hearts Deezer has not answered to yet, and how many have been given or taken in this run.
+    pub unsent: store.Unsent = store.Unsent {}
+    pub hearts_given: u64 = 0
+    /// What could not be saved the last time, which the log has already.
+    pub failing: Set<str> = Set.new()
+
     pub search: str = ""
     /// What is offered under the search field.
     pub suggestions: Vec<str> = []
@@ -166,144 +310,55 @@ pub struct State {
     pub suggesting: bool = false
     /// Closed until something else is typed.
     pub suggest_shut: bool = false
-    pub mine: Vec<model.Playlist> = []
+
     pub playing: model.Playing = model.Playing {}
     pub queue: Vec<model.Track> = []
     pub queue_at: u64 = 0
-    /// The words, over the whole window.
-    pub panel: Panel = .Closed
-    /// The queue stands beside the page.
-    pub queue_open: bool = false
     pub queue_scroll: f32 = 0.0
-    /// How tall a page of sections is, as its last move found it, and the same for lyrics without times.
-    pub tall: f32 = 0.0
-    /// A turn of the wheel over a card before that is known, for the next one to add.
-    pub owed: f32 = 0.0
-    pub words_scroll: f32 = 0.0
-    pub words_tall: f32 = 0.0
-    /// Whether what fills the window is being scrolled, and how many times it has been.
-    pub moving: bool = false
-    pub moves: u64 = 0
-    /// How far the sidebar is scrolled, whether it is moving, and how many times it has.
-    pub side_scroll: f32 = 0.0
-    pub side_moving: bool = false
-    pub side_moves: u64 = 0
-    /// The sidebar shows only its icons.
-    pub folded: bool = false
-    /// How wide it is when it is not, and whether its edge is held.
-    pub side_wide: f32 = SIDEBAR_W
-    pub side_held: bool = false
+    pub bar: Bar = Bar {}
+    pub words: Words = Words {}
+
     pub over: Over = .Nothing
     /// Where one is in the menu that floats; anew with each one.
     pub menu: MenuAt = MenuAt {}
-    /// The playlist that is being made, or edited when `list_id` is not ""; `list_kind` as in `model.Ask.NewPlaylist`.
-    pub list_id: str = ""
-    pub list_name: str = ""
-    pub list_about: str = ""
-    pub list_kind: u64 = 0
-    /// What a new playlist starts with.
-    pub list_of: Option<Adding> = .None
-    /// The page is being added there, once all of it has come.
-    pub gather: Option<Whither> = .None
-    /// The column the songs are sorted by, and whether it goes down.
-    pub sort: Option<(By, bool)> = .None
-    pub drag: Option<Drag> = .None
-    /// Escape let go of it: the pointer, still down, takes nothing more until the next press.
-    pub let_go: bool = false
-    /// The rows of the page that are picked, and the one a range starts from.
-    pub picked: Vec<u64> = []
-    pub picked_from: u64 = 0
-    /// All of them are to be picked once the whole list is here.
-    pub picking: bool = false
+    pub list: ListForm = ListForm {}
+    pub curve: Curve = Curve {}
+
+    /// Counts the times the page starts at another height: it glides only within one.
+    pub visits: u64 = 0
+    /// Turns while something is waited for, and what stands for it breathes with it.
+    pub beat: bool = false
+    /// The step of the bars on what is being listened to.
+    pub bars: u64 = 0
+    /// Whether what fills the window is being scrolled, and how many times it has been.
+    pub moving: bool = false
+    pub moves: u64 = 0
+    pub side: Side = Side {}
     /// Counts the drags, so that the clock of one that ended does not go on in the next.
     pub drags: u64 = 0
-    /// Songs on their way to another place in the playlist on screen.
-    pub unsettled: u64 = 0
-    /// The list came meanwhile and was not shown: it is read again once they are settled.
-    pub passed_over: bool = false
-    /// The volume before it was muted.
-    pub loud: f32 = 0.5
-    /// Its knob is held, so its box stays wherever the pointer goes.
-    pub volume_held: bool = false
-    /// The share shows for a moment after a step of the wheel or the keys; `volume_moves` tells the last.
-    pub volume_moving: bool = false
-    pub volume_moves: u64 = 0
-    /// It was changed from the tray, where only the desktop can show it.
-    pub volume_told: bool = false
-    /// Every song at about the same loudness.
-    pub even: bool = true
-    /// A link on its way to the clipboard, which only the loop can reach.
-    pub copy: str = ""
-    /// What the person put under "Quick access".
-    pub pins: Vec<model.Card> = []
-    /// Flow is there from the start.
-    pub flow_pinned: bool = true
-    /// These sections of the sidebar show only their heading.
-    pub shut_quick: bool = false
-    pub shut_lists: bool = false
-    pub quick_tab: u64 = 0
-    pub draft: Draft = Draft {}
-    /// What is typed to find a country or a language.
-    pub pick: str = ""
-    pub my_albums: Vec<model.Card> = []
-    pub my_artists: Vec<model.Card> = []
-    /// The albums, artists, playlists and podcasts of the library, as far as this knows.
-    pub kept: std.Set<model.Place> = []
-    /// The songs given or taken a heart since the start: the player goes on telling of them as they were.
-    pub hearts: Map<str, bool> = Map.new()
-    /// What narrows down a page, and the rows of its tracks that are left.
-    pub filter: str = ""
-    pub hits: Vec<u64> = []
-    /// Of the recommended songs, the rows that say from when the next ones are. Each repeats the song after it in `hits`.
-    pub heads: Vec<(u64, str)> = []
-    /// The other list of the recommendations, while its tab is closed.
-    pub aside: Option<model.Page> = .None
-    /// Days since 1970 here, and how many seconds this place is ahead of UTC.
-    pub today: i64 = 0
-    pub zone: i64 = 0
-    /// The cards of a grid page that the filters leave, and how tall a row of them is.
-    pub cards: Vec<model.Card> = []
-    pub card_h: f32 = 0.0
-    /// Of the playlists: 0 all, 1 made by the person, 2 added.
-    pub owned: u64 = 0
-    /// The tab of an artist or a search.
-    pub tab: u64 = 0
-    /// The first card that shows of each shelf.
-    pub paged: Map<u64, u64> = Map.new()
-    pub curve: u64 = 1
-    /// The person sets the power of the curve, and what the field for it says.
-    pub curve_own: bool = false
-    pub curve_text: str = ""
-    pub close_to_tray: bool = false
-    pub start_in_tray: bool = false
-    /// The desktop shows the tray icon, so the window can hide.
-    pub tray: bool = false
-    pub hidden: bool = false
-    /// Plays as soon as it arrives, without going to it.
-    pub play_here: Option<model.Place> = .None
-    /// The row whose menu is open.
-    pub menu_home: Option<ui.Id> = .None
-    pub shuffle_here: bool = false
-    pub lyrics_of: str = ""
-    pub lyrics: Option<model.Lyrics> = .None
-    pub toast: str = ""
-    pub toast_left: u64 = 0
-    /// Only the last one; the toast offers it while `undo_told`.
-    pub undo: Option<Undo> = .None
-    pub undo_told: bool = false
-    /// `undo` once a later message came: `say` tells only what was set by its own.
-    pub undoable: Option<Undo> = .None
     /// It shows once the pointer has rested; `tips` counts them, so that a late one is known.
     pub tip: Option<Tip> = .None
     pub tips: u64 = 0
-    pub zoom: f32 = 1.0
-    /// What the person chose, and the colours that come of it.
-    pub tone: Tone = .Lava
-    pub light: bool = false
+    pub toast: str = ""
+    pub toast_left: u64 = 0
+
+    /// The colours that come of what was chosen, and the language.
     pub look: Look = look_of(.Lava, false, .En)
-    pub notices: Vec<model.Notice> = []
-    pub quality: model.Quality = .Flac
-    pub notifications: bool = false
+    /// Days since 1970 here, and how many seconds this place is ahead of UTC.
+    pub today: i64 = 0
+    pub zone: i64 = 0
+    /// The second it is here, since 1970.
+    pub now: i64 = 0
+    /// The version that runs, when it can be updated, and the one that waits for the next time; or "".
+    pub version: str = ""
+    pub ready: str = ""
+    /// The loop ends, and the version that is ready opens.
+    pub restart: bool = false
+    /// The queue of the last run plays as soon as it is back: an update interrupted it.
+    pub goes_on: bool = false
+    /// The desktop shows the tray icon, so the window can hide.
+    pub tray: bool = false
+    pub hidden: bool = false
     /// The window in points, kept by the loop.
     pub width: f32 = 1280.0
     pub height: f32 = 820.0
@@ -315,71 +370,56 @@ pub struct State {
     pub missed: Vec<str> = []
     /// The colour of each big cover by its address, for behind the words.
     pub tints: Map<str, ui.Color> = Map.new()
+
+    /// A link on its way to the clipboard, which only the loop can reach.
+    pub copy: str = ""
     pub out: Vec<Out> = []
-    /// The queue of the last run, until it is known who is here.
-    pub restore: Option<SavedQueue> = .None
-    /// The hearts Deezer has not answered to yet.
-    pub unsent: Unsent = Unsent {}
-    /// How many hearts have been given or taken in this run.
-    pub hearts_given: u64 = 0
 }
 
-pub fn State.new(set: Settings) -> State {
+/// What day it is here, for what is said of the past.
+fn State.look_at_clock(mut s: State) needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    // Without a zone, UTC will do.
+    s.zone = std.sys.Clock.zone_offset(now) catch { std.sys.IoError => 0 }
+    s.now = now.ns / 1_000_000_000 + s.zone
+    s.today = s.now / 86400
+}
+
+pub fn State.new(was: store.Settings) -> State {
     let s = State {}
-    s.zoom = set.zoom
-    s.width = set.width
-    s.height = set.height
+    s.width = was.width
+    s.height = was.height
     // Flow had a page once, and may be the one that was kept.
-    s.place = if set.page == .Flow { .Home } else { set.page.clone() }
-    s.quality = set.quality
-    s.notifications = set.notifications
-    s.playing.volume = set.volume
-    s.even = set.even
-    s.playing.shuffle = set.shuffle
-    s.playing.repeat = set.repeat
-    s.folded = set.folded
-    s.side_wide = set.side_wide
-    s.queue_open = set.queue_open
-    s.pins = set.pins.clone()
-    s.flow_pinned = set.flow_pinned
-    s.shut_quick = set.shut_quick
-    s.shut_lists = set.shut_lists
-    s.curve = set.curve
-    s.curve_own = set.curve != 1
-    s.curve_text = "${set.curve}"
-    s.close_to_tray = set.close_to_tray
-    s.start_in_tray = set.start_in_tray
-    s.hidden = set.start_in_tray
-    s.look.lang = set.lang
-    s.paint(set.tone, set.light)
+    s.view.place = if was.page == .Flow { .Home } else { was.page.clone() }
+    s.playing.volume = was.volume
+    s.playing.shuffle = was.shuffle
+    s.playing.repeat = was.repeat
+    s.set = was.chosen.clone()
+    s.curve = Curve { own: s.set.curve != 1, text: "${s.set.curve}" }
+    s.hidden = s.set.start_in_tray
+    s.look = look_of(s.set.tone, s.set.light, s.set.lang)
     s
 }
 
-pub fn State.paint(mut s: State, tone: Tone, light: bool) {
-    s.tone = tone
-    s.light = light
+pub fn State.paint(mut s: State, tone: store.Tone, light: bool) {
+    s.set.tone = tone
+    s.set.light = light
     s.look = look_of(tone, light, s.look.lang)
 }
 
 pub fn State.unread(s: State) -> u64 {
     let n: u64 = 0
-    for x in s.notices { if !x.read { n += 1 } }
+    for x in s.lib.notices { if !x.read { n += 1 } }
     n
 }
 
-pub fn State.settings(s: State) -> Settings {
-    Settings {
-        volume: s.playing.volume, even: s.even, quality: s.quality, zoom: s.zoom, width: s.width, height: s.height,
-        shuffle: s.playing.shuffle, repeat: s.playing.repeat, page: s.place.clone(), notifications: s.notifications,
-        folded: s.folded, pins: s.pins.clone(), curve: s.curve, close_to_tray: s.close_to_tray, start_in_tray: s.start_in_tray, tone: s.tone, light: s.light, lang: s.look.lang,
-        flow_pinned: s.flow_pinned, shut_quick: s.shut_quick, shut_lists: s.shut_lists, side_wide: s.side_wide, queue_open: s.queue_open,
-    }
+pub fn State.settings(s: State) -> store.Settings {
+    store.Settings { volume: s.playing.volume, shuffle: s.playing.shuffle, repeat: s.playing.repeat, page: s.view.place.clone(), width: s.width, height: s.height, chosen: s.set.clone() }
 }
 
-/// The sidebar as it comes, and how narrow and wide it can be made.
-pub const SIDEBAR_W: f32 = 236.0
-pub const SIDE_MIN: f32 = 190.0
-pub const SIDE_MAX: f32 = 360.0
+/// Whether what was chosen has to be written. Waiting until the end would lose it if the desktop goes first.
+pub fn State.unsaved(s: State, written: store.Choices) -> bool { !s.side.held && s.set != written }
+
 pub const FOLDED_W: f32 = 68.0
 pub const BAR_H: f32 = 76.0
 pub const BAR_LEFT: f32 = 14.0
@@ -387,6 +427,9 @@ pub const BAR_RIGHT: f32 = 20.0
 pub const BAR_GAP: f32 = 16.0
 /// The strip with the search field.
 pub const TOP_H: f32 = 64.0
+/// The bar of picked songs, and the air under it.
+pub const PICKED_H: f32 = 46.0
+pub const PICKED_GAP: f32 = 14.0
 /// Over the words of a song.
 pub const WORDS_TOP: f32 = 90.0
 pub const TRACK_H: f32 = 48.0
@@ -413,8 +456,8 @@ pub const HERO_LOW: f32 = 144.0
 pub const HERO_NARROW: f32 = 128.0
 pub const PAD: f32 = 32.0
 /// A card's picture, the room around it that lights up under the pointer, and what is between two.
-pub const ART_W: f32 = 156.0
 pub const CARD_PAD: f32 = 10.0
+/// The narrowest a card gets: they share what is left of their row.
 pub const CARD_W: f32 = 176.0
 pub const CARD_GAP: f32 = 4.0
 /// How many playlists the sidebar lists; the Playlists page has them all.
@@ -426,9 +469,7 @@ pub const SIDE_HEAD_H: f32 = 46.0
 pub const SIDE_SPLIT: f32 = 21.0
 /// Under the last playlist.
 pub const SIDE_END: f32 = 12.0
-/// From the sidebar to the search field: the margin and the buttons to go back and forward.
-pub const SEARCH_X: f32 = 96.0
-/// The name, Inicio and Explorar, which do not scroll.
+/// The name, Home and Explore, which do not scroll.
 pub const LOGO_H: f32 = 64.0
 pub const SIDE_TOP: f32 = LOGO_H + (NAV_H + SIDE_GAP) * 2.0 + SIDE_GAP
 pub const SIDE_LISTS: u64 = 40
@@ -445,10 +486,34 @@ pub fn State.content_w(s: State) -> f32 {
     std.num.max(s.width - s.side_w() - s.queue_w(), 200.0)
 }
 
-pub fn State.search_w(s: State) -> f32 {
-    // In a narrow window it gives way to what stands beside it.
-    let room: f32 = if s.account.is_some() { 250.0 } else { 300.0 }
-    std.num.clamp(std.num.min(s.content_w() * 0.4, s.content_w() - room), 120.0, 375.0)
+/// A button of the strip and its gap.
+const STRIP_STEP: f32 = 40.0
+
+/// How the strip over the page shares its room: what does not fit beside a search field of 80 points is left out,
+/// first Forward, then Back, the settings of a guest and the update, which are all somewhere else too.
+/// `air` is what is left for the name of the page.
+@derive(Copy)
+pub struct Strip { pub forward: bool, pub back: bool, pub gear: bool, pub renew: f32, pub find: f32, pub air: f32 }
+
+/// Takes the room of a button and its gap, if the search field can spare it.
+priv fn take(mut left: f32, w: f32) -> bool {
+    if left - w < 80.0 { return false }
+    left -= w
+    true
+}
+
+pub fn State.strip(s: State) -> Strip {
+    let guest = s.lib.account.is_none()
+    // Its margins, the gaps, and the bell and the picture, or "Sign in".
+    let left = s.content_w() - (if guest { 184.0 } else { 142.0 })
+    let wide = if s.narrow() { 44.0 } else { 208.0 }
+    let renew = if !s.ready.is_empty() && take(mut left, wide) { wide } else { 0.0 }
+    let gear = guest && take(mut left, STRIP_STEP)
+    let back = take(mut left, STRIP_STEP)
+    let forward = back && take(mut left, STRIP_STEP)
+    let find = std.num.clamp(std.num.min(s.content_w() * 0.4, left - 24.0), std.num.min(left, 80.0), 375.0)
+    // The same margins, with every button there.
+    Strip { forward, back, gear, renew, find, air: s.content_w() - find - renew - (if guest { 272.0 } else { 212.0 }) }
 }
 
 /// A row of the sidebar: a place, the `i`th of "Quick access", or of the playlists (0 is the favorite songs).
@@ -468,14 +533,14 @@ priv fn row_in(y: f32, h: f32, count: u64) -> Option<u64> {
 
 /// What row of the sidebar is at that point of the window.
 pub fn State.side_at(s: State, x: f32, y: f32) -> Option<SideRow> {
-    if s.screen != .Main || s.panel != .Closed || x < 8.0 || x >= s.side_w() - 8.0 { return .None }
+    if s.screen != .Main || s.words.open || x < 8.0 || x >= s.side_w() - 8.0 { return .None }
     if y < SIDE_TOP {
-        return match row_in(y - LOGO_H - SIDE_GAP, NAV_H, 2) { .Some(i) => .Some(.Nav(if i == 0 { .Home } else { .Channel("channels/explore") })), .None => .None }
+        return match row_in(y - LOGO_H - SIDE_GAP, NAV_H, 2) { .Some(i) => .Some(.Nav(if i == 0 { .Home } else { .Channel(model.EXPLORE) })), .None => .None }
     }
-    if s.account.is_none() || y >= s.height - BAR_H { return .None }
-    let head = if s.folded { SIDE_SPLIT } else { SIDE_HEAD_H }
+    if s.lib.account.is_none() || y >= s.height - BAR_H { return .None }
+    let head = if s.set.folded { SIDE_SPLIT } else { SIDE_HEAD_H }
     let parts = s.side_parts(head)
-    let scroll = std.num.min(s.side_scroll, s.side_view().1)
+    let scroll = std.num.min(s.side.scroll, s.side_view().1)
     // What slides under the heading that stays is out of reach.
     if y < SIDE_TOP + head + side_pin(parts, head, scroll).1 { return .None }
     let at = y - SIDE_TOP + scroll - head - SIDE_GAP
@@ -485,15 +550,29 @@ pub fn State.side_at(s: State, x: f32, y: f32) -> Option<SideRow> {
     }
     let quick = if s.is_shut(1) { 0 } else { s.quick_rows().len() }
     if row_in(at - parts[0], SIDE_ROW_H, quick) is .Some(i) { return .Some(.Pin(i)) }
-    let lists = if s.is_shut(2) { 0 } else { 1 + std.num.min(s.mine.len(), SIDE_LISTS) }
+    let lists = if s.is_shut(2) { 0 } else { 1 + std.num.min(s.lib.mine.len(), SIDE_LISTS) }
     if row_in(at - parts[0] - parts[1], SIDE_ROW_H, lists) is .Some(i) { return .Some(.List(i)) }
     .None
 }
 
-pub fn State.side_w(s: State) -> f32 { if s.folded { FOLDED_W } else { s.side_wide } }
+/// The parts of the main screen: the sidebar, the strip over the page, the page, the queue and the player bar.
+@derive(Copy, Eq, Show)
+pub enum Zone { Side, Strip, Page, Queue, Bar }
+
+pub fn State.zone_at(s: State, x: f32, y: f32) -> Zone {
+    if y >= s.height - BAR_H { return .Bar }
+    if x < s.side_w() { return .Side }
+    if s.set.queue_open && !s.in_page(x) { return .Queue }
+    if y < TOP_H { .Strip } else { .Page }
+}
+
+/// Whether `x` is between the sidebar and the queue, at any height: a drag goes on over the bar.
+pub fn State.in_page(s: State, x: f32) -> bool { x >= s.side_w() && x < s.width - s.queue_w() }
+
+pub fn State.side_w(s: State) -> f32 { if s.set.folded { FOLDED_W } else { s.set.side_wide } }
 
 /// The room the queue takes beside the page.
-pub fn State.queue_w(s: State) -> f32 { if !s.queue_open { 0.0 } else if s.width < 1100.0 { 300.0 } else { 340.0 } }
+pub fn State.queue_w(s: State) -> f32 { if !s.set.queue_open { 0.0 } else if s.width < 1100.0 { 300.0 } else { 340.0 } }
 
 /// The room of each side of the player bar, and of its middle: 520, or 35 % of the window.
 pub fn State.bar_widths(s: State) -> (f32, f32) {
@@ -505,42 +584,64 @@ pub fn State.volume_w(s: State) -> f32 { std.num.clamp(s.bar_widths().0 - 152.0,
 
 /// The songs that are picked, as they are listed.
 pub fn State.picked_tracks(s: State) -> Vec<model.Track> {
-    let .Some(p) = s.page else { return [] }
+    let .Some(p) = s.nav.page else { return [] }
     let here: std.Set<u64> = []
-    for i in s.picked { let _ = here.insert(i) }
+    for i in s.nav.picked { let _ = here.insert(i) }
     [p.tracks[i].clone() for i in s.order() if i < p.tracks.len() && here.contains(i)]
 }
 
 /// The rows of the songs on screen, in the order they are listed.
 pub fn State.listed(s: State) -> Vec<u64> {
-    let .Some(p) = s.page else { return [] }
+    let .Some(p) = s.nav.page else { return [] }
     match s.layout() {
         .Tracks => [s.row_at(i) for i in 0..s.rows() if s.heading(i).is_none()]
-        .Shelves => if s.tab < 2 { [i for i in 0..s.top_tracks(p)] } else { [] }
+        .Shelves => if s.view.tab < 2 { [i for i in 0..s.top_tracks(p)] } else { [] }
         .Grid => []
     }
 }
 
 /// The picked rows with the song of each, to know whether they are still there.
 pub fn State.picked_ids(s: State) -> Vec<(u64, str)> {
-    let .Some(p) = s.page else { return [] }
-    [(i, p.tracks[i].id.clone()) for i in s.picked if i < p.tracks.len()]
+    let .Some(p) = s.nav.page else { return [] }
+    [(i, p.tracks[i].id.clone()) for i in s.nav.picked if i < p.tracks.len()]
 }
 
 /// The playlist of one's own whose row of the sidebar is at that point: songs can be dropped on it. "" is the favorite songs.
 pub fn State.list_under(s: State, x: f32, y: f32) -> Option<str> {
     match s.side_at(x, y) {
         .Some(.Nav(p)) => if p == .Loved { .Some("") } else { .None }
-        .Some(.List(i)) => if i == 0 { .Some("") } else if s.mine[i - 1].mine { .Some(s.mine[i - 1].id.clone()) } else { .None }
+        .Some(.List(i)) => if i == 0 { .Some("") } else if s.lib.mine[i - 1].mine { .Some(s.lib.mine[i - 1].id.clone()) } else { .None }
         _ => .None
     }
 }
 
+/// What a row of cards has. A grid keeps the room of its scrollbar.
+priv fn State.cards_room(s: State) -> f32 { s.content_w() - (PAD - CARD_PAD) * 2.0 - (if s.layout() == .Grid { 12.0 } else { 0.0 }) }
+
 /// How many cards fit side by side.
-pub fn State.per_row(s: State) -> u64 {
-    let n = ((s.content_w() - (PAD - CARD_PAD) * 2.0 + CARD_GAP) / (CARD_W + CARD_GAP)).to_u64()
-    std.num.max(n, 1)
+pub fn State.per_row(s: State) -> u64 { std.num.max(((s.cards_room() + CARD_GAP) / (CARD_W + CARD_GAP)).to_u64(), 1) }
+
+/// How wide each is, so that they fill the row, and its picture.
+pub fn State.card_w(s: State) -> f32 {
+    let n = s.per_row().to_f32()
+    ((s.cards_room() - CARD_GAP * (n - 1.0)) / n).floor()
 }
+pub fn State.art_w(s: State) -> f32 { s.card_w() - CARD_PAD * 2.0 }
+
+/// How tall a row of the grid is.
+pub fn State.row_h(s: State) -> f32 { s.nav.words_h + s.art_w() }
+
+/// The colour of the cover of the page, once it is known.
+pub fn State.page_tint(s: State) -> Option<ui.Color> {
+    match s.view.place {
+        .Loved => .Some(loved_tint()),
+        .Album(_) | .Playlist(_) | .Artist(_) | .Show(_) | .Profile(_) | .Flow | .Mix(_) => if s.nav.page is .Some(p) { s.tints.lookup(p.cover) } else { .None },
+        _ => .None,
+    }
+}
+
+/// Behind the heart of the favourite songs.
+pub fn loved_tint() -> ui.Color { ui.Color.srgb(54, 0, 96, 1.0) }
 
 /// How the page is laid out: a long list of tracks, a long grid of cards, or a few shelves.
 @derive(Copy, Eq, Show)
@@ -556,7 +657,7 @@ pub fn layout_of(p: model.Place) -> Layout {
 }
 
 /// The same, with the tab that is open: the songs of a search are a long list of their own.
-pub fn State.layout(s: State) -> Layout { if s.tab == 1 && s.place is .Search(_) { .Tracks } else { layout_of(s.place) } }
+pub fn State.layout(s: State) -> Layout { if s.view.tab == 1 && s.view.place is .Search(_) { .Tracks } else { layout_of(s.view.place) } }
 
 /// The cards of a shelf, whichever way they came.
 pub fn shelf_cards(look: Look, sh: model.Shelf) -> Vec<model.Card> {
@@ -575,8 +676,9 @@ pub fn shelf_cards(look: Look, sh: model.Shelf) -> Vec<model.Card> {
 }
 
 /// How tall a row of these cards is.
-pub fn cards_h(cards: [model.Card]) -> f32 {
-    let h: f32 = CARD_PAD * 2.0 + ART_W + 8.0 + 21.0
+/// `art`: how tall their pictures are.
+pub fn cards_h(cards: [model.Card], art: f32) -> f32 {
+    let h: f32 = CARD_PAD * 2.0 + art + 8.0 + 21.0
     let (sub, note, explicit) = (false, false, false)
     for c in cards {
         if !c.sub.is_empty() { sub = true }
@@ -589,13 +691,13 @@ pub fn cards_h(cards: [model.Card]) -> f32 {
 /// The cards of a grid page that the filters leave.
 priv fn State.grid_cards(s: State) -> Vec<model.Card> {
     let out: Vec<model.Card> = []
-    let find = s.filter.lower()
-    if s.page is .Some(p) {
+    let find = s.view.filter.lower()
+    if s.nav.page is .Some(p) {
         for k in 0..p.shelves.len() {
             // Of a profile, only the open tab.
-            if p.place is .Profile(_) && k != s.tab { continue }
+            if p.place is .Profile(_) && k != s.view.tab { continue }
             for c in move shelf_cards(s.look, p.shelves[k]) {
-                if p.place == .Playlists && ((s.owned == 1 && !c.mine) || (s.owned == 2 && c.mine)) { continue }
+                if p.place == .Playlists && ((s.view.owned == 1 && !c.mine) || (s.view.owned == 2 && c.mine)) { continue }
                 if find.is_empty() || c.title.lower().contains(find) || c.sub.lower().contains(find) { out.push(move c) }
             }
         }
@@ -605,16 +707,23 @@ priv fn State.grid_cards(s: State) -> Vec<model.Card> {
 
 /// The rows of a page of tracks: all of them, or those the filter leaves.
 pub fn State.rows(s: State) -> u64 {
-    if s.picks() { return s.hits.len() }
-    if s.page is .Some(p) { p.tracks.len() } else { 0 }
+    if s.picks() { return s.nav.hits.len() }
+    if s.nav.page is .Some(p) { p.tracks.len() } else { 0 }
 }
 
-pub fn State.row_at(s: State, i: u64) -> u64 { if s.picks() { s.hits[i] } else { i } }
+pub fn State.row_at(s: State, i: u64) -> u64 { if s.picks() { s.nav.hits[i] } else { i } }
 
 /// The recommended songs go by date, under headings.
 priv fn dated(p: model.Place) -> bool { if p is .Taste { artists, .. } { !artists } else { false } }
 
-priv fn State.picks(s: State) -> bool { !s.filter.is_empty() || dated(s.place) || s.sort.is_some() }
+priv fn State.picks(s: State) -> bool { !s.view.filter.is_empty() || dated(s.view.place) || s.view.sort.is_some() || s.in_discs() }
+
+/// Whether the page is an album of several discs, as it comes: in another order they would be mixed.
+priv fn State.in_discs(s: State) -> bool {
+    let .Some(p) = s.nav.page else { return false }
+    // They come disc by disc, so the ends tell; this is asked for every row.
+    p.place is .Album(_) && s.view.sort.is_none() && p.tracks.len() > 1 && p.tracks[0].disc > 0 && p.tracks[p.tracks.len() - 1].disc > p.tracks[0].disc
+}
 
 /// In lower case and without accents, so that "Óscar" goes by the O.
 priv fn sortable(text: str) -> str {
@@ -630,12 +739,12 @@ priv struct Ranked { name: str, ms: u64, row: u64 }
 
 /// The rows of the page in the order they are listed, before any filter. Equal ones stay as they came.
 pub fn State.order(s: State) -> Vec<u64> {
-    let .Some(p) = s.page else { return [] }
-    let .Some((by, down)) = s.sort else { return [i for i in 0..p.tracks.len()] }
+    let .Some(p) = s.nav.page else { return [] }
+    let .Some((by, down)) = s.view.sort else { return [i for i in 0..p.tracks.len()] }
     let all: Vec<Ranked> = []
     for row in 0..p.tracks.len() {
         let t = p.tracks[row]
-        let name = match by { .Song => sortable(t.title), .Artist => sortable(t.by()), .Album => sortable(t.album), .Day => deezer.iso_day(t.added), .Length => "" }
+        let name = match by { .Song => sortable(t.title), .Artist => sortable(t.by()), .Album => sortable(t.album), .Day => model.iso_day(t.added), .Length => "" }
         all.push(Ranked { name, ms: if by == .Length { t.ms } else { 0 }, row })
     }
     all.sort_by { a, b =>
@@ -647,7 +756,7 @@ pub fn State.order(s: State) -> Vec<u64> {
 
 /// What row `i` says, when it is a heading and not a song.
 pub fn State.heading(s: State, i: u64) -> Option<str> {
-    for h in s.heads { if h.0 == i { return .Some(h.1.clone()) } }
+    for h in s.nav.heads { if h.0 == i { return .Some(h.1.clone()) } }
     .None
 }
 
@@ -671,33 +780,34 @@ pub fn newest_first(mut p: model.Page) {
 
 /// What is left of the page after the filters. To call whenever the page, a filter or its tab changes.
 pub fn State.refilter(mut s: State) {
-    s.hits = []
-    s.heads = []
+    s.nav.hits = []
+    s.nav.heads = []
     // Kept, and not worked out while drawing: a library may have thousands.
-    s.cards = if s.layout() == .Grid { s.grid_cards() } else { [] }
-    s.card_h = cards_h(s.cards)
+    s.nav.cards = if s.layout() == .Grid { s.grid_cards() } else { [] }
+    s.nav.words_h = cards_h(s.nav.cards, 0.0)
     if !s.picks() { return }
-    let by_age = dated(s.place)
-    let find = s.filter.lower()
+    let by_age = dated(s.view.place)
+    let in_discs = s.in_discs()
+    let find = s.view.filter.lower()
     let order = s.order()
-    if s.page is .Some(p) {
+    if s.nav.page is .Some(p) {
         for i in order {
             let t = p.tracks[i]
             if !find.is_empty() && !t.title.lower().contains(find) && !t.by().lower().contains(find) && !t.album.lower().contains(find) { continue }
-            if by_age {
-                let age = age_of(s.look, (t.since + s.zone) / 86400, s.today)
-                if s.heads.is_empty() || s.heads[s.heads.len() - 1].1 != age {
-                    s.heads.push((s.hits.len(), age))
-                    s.hits.push(i)
+            if by_age || in_discs {
+                let head = if in_discs { s.look.fill("Disc {}", ["${t.disc}"]) } else { age_of(s.look, (t.since + s.zone) / 86400, s.today) }
+                if s.nav.heads.is_empty() || s.nav.heads[s.nav.heads.len() - 1].1 != head {
+                    s.nav.heads.push((s.nav.hits.len(), head))
+                    s.nav.hits.push(i)
                 }
             }
-            s.hits.push(i)
+            s.nav.hits.push(i)
         }
     }
 }
 
 /// What the bar of picked songs hides at the foot of a list: its height and the air under it.
-pub fn State.picked_h(s: State) -> f32 { if s.picked.len() > 1 { 60.0 } else { 0.0 } }
+pub fn State.picked_h(s: State) -> f32 { if s.nav.picked.len() > 1 { PICKED_H + PICKED_GAP } else { 0.0 } }
 
 /// Too narrow for the buttons to stand beside the cover: they go under it.
 pub fn State.narrow(s: State) -> bool { s.content_w() < 640.0 }
@@ -708,14 +818,14 @@ pub fn State.hero_w(s: State) -> f32 { if s.narrow() { HERO_NARROW } else { std.
 /// The lines a title without a cover takes, with its filter and buttons.
 pub fn State.title_rows(s: State) -> u64 {
     let w = s.content_w()
-    if s.place == .Playlists { if w >= 900.0 { 1 } else if w >= 640.0 { 2 } else { 3 } } else if w >= 600.0 { 1 } else { 2 }
+    if s.view.place == .Playlists { if w >= 900.0 { 1 } else if w >= 640.0 { 2 } else { 3 } } else if w >= 600.0 { 1 } else { 2 }
 }
 
 /// What scrolls away above the rows.
 pub fn State.head_h(s: State) -> f32 {
     let less = HERO_W - s.hero_w()
     let title = PHEAD_H + (s.title_rows() - 1).to_f32() * 40.0
-    match s.place {
+    match s.view.place {
         .Search(_) => SEARCH_HEAD_H,
         .Playlists | .Albums | .Artists | .Podcasts => title,
         .History => title + STICKY_H + COLS_GAP,
@@ -738,22 +848,16 @@ pub fn list_part(y: f32, view: f32, head: f32, row_h: f32, count: u64) -> ui.Lis
 
 /// The height of the scrolling part of a long page, and of all that it holds.
 pub fn State.list_view(s: State) -> (f32, f32) {
-    if s.page.is_none() && s.place != .Account { return (0.0, 0.0) }
+    if s.nav.page.is_none() && s.view.place != .Account { return (0.0, 0.0) }
     let view = std.num.max(s.height - BAR_H - TOP_H, 240.0)
     match s.layout() {
         .Tracks => (view, s.head_h() + s.rows().to_f32() * TRACK_H + PAD + s.picked_h()),
         .Grid => {
             let per = s.per_row()
-            (view, s.head_h() + ((s.cards.len() + per - 1) / per).to_f32() * s.card_h + PAD)
+            (view, s.head_h() + ((s.nav.cards.len() + per - 1) / per).to_f32() * s.row_h() + PAD)
         }
-        .Shelves => (view, s.tall),
+        .Shelves => (view, s.view.tall),
     }
-}
-
-/// The same for lyrics without times: what shows, and how far they scroll.
-pub fn State.words_view(s: State) -> (f32, f32) {
-    let view = std.num.max(s.height - BAR_H - WORDS_TOP, 40.0)
-    (view, std.num.max(s.words_tall - view, 0.0))
 }
 
 pub fn State.max_scroll(s: State) -> f32 {
@@ -762,25 +866,36 @@ pub fn State.max_scroll(s: State) -> f32 {
 }
 
 /// Where a long page stands: its header is item 0 and its rows follow.
-pub fn State.list_at(s: State, count: u64) -> ui.ListAt { s.list_from(count, std.num.min(s.scroll, s.max_scroll())) }
+pub fn State.list_at(s: State, count: u64) -> ui.ListAt { s.list_from(count, s.page_scroll()) }
 
 /// The same when it is scrolled to `y`.
 pub fn State.list_from(s: State, count: u64, y: f32) -> ui.ListAt {
-    let row_h = if layout_of(s.place) == .Grid { s.card_h } else { TRACK_H }
+    let row_h = if layout_of(s.view.place) == .Grid { s.row_h() } else { TRACK_H }
     let (view, _) = s.list_view()
     list_part(y, view, s.head_h(), row_h, count)
 }
 
-/// Whether what is in the player came from `p`, which is Flow or one of its moods.
-pub fn State.flowing(s: State, p: model.Place) -> bool {
-    let flow = if p is .Mix(of) { std.text.starts_with(of, "flow:") } else { p == .Flow }
-    flow && s.playing.track.is_some() && s.playing.from == .Some(p.clone())
+/// What the round button of a card for `p` plays.
+pub fn sound_of(p: model.Place) -> Option<model.Place> {
+    match p { .Flow | .Album(_) | .Playlist(_) | .Loved | .Show(_) | .Mix(_) => .Some(p.clone()), .Artist(id) => .Some(.Mix(.Artist(id.clone()))), _ => .None }
 }
 
-/// Something was asked for and has not come: a page, or what is to play.
-pub fn State.waits(s: State) -> bool { s.screen == .Main && ((s.loading && s.page.is_none()) || s.wait_to_play()) }
+/// Whether what is in the player came from `p`, or from what its card plays.
+pub fn State.flowing(s: State, p: model.Place) -> bool {
+    let .Some(from) = s.playing.from else { return false }
+    s.playing.track.is_some() && (from == p || sound_of(p) == .Some(from.clone()))
+}
 
-pub fn State.wait_to_play(s: State) -> bool { s.playing.loading || s.play_here.is_some() }
+/// On what is being listened to, until the pointer is over it and its button shows.
+pub fn State.bars_icon(s: State) -> Icon { .Bars { tick: if s.playing.on { s.bars + 1 } else { 0 } } }
+
+/// Whether the bars move: never for a window nobody sees, nor when the words cover them all.
+pub fn State.dances(s: State) -> bool { s.screen == .Main && s.playing.on && !s.hidden && (!s.words.open || s.set.queue_open) }
+
+/// Something was asked for and has not come: a page, or what is to play.
+pub fn State.waits(s: State) -> bool { s.screen == .Main && ((s.nav.loading && s.nav.page.is_none()) || s.wait_to_play()) }
+
+pub fn State.wait_to_play(s: State) -> bool { s.playing.loading || s.nav.play_here.is_some() }
 
 /// The rows of a long page to declare.
 pub fn State.visible(s: State, count: u64) -> (u64, u64) { rows_of(s.list_at(count)) }
@@ -788,21 +903,21 @@ pub fn State.visible(s: State, count: u64) -> (u64, u64) { rows_of(s.list_at(cou
 pub fn rows_of(at: ui.ListAt) -> (u64, u64) { (std.num.max(at.first, 1) - 1, std.num.max(at.end, 1) - 1) }
 
 /// Folded to its icons, the sidebar has no headings to open a section with: it shows them all.
-pub fn State.is_shut(s: State, k: u64) -> bool { !s.folded && ((k == 1 && s.shut_quick) || (k == 2 && s.shut_lists)) }
+pub fn State.is_shut(s: State, k: u64) -> bool { !s.set.folded && ((k == 1 && s.set.shut_quick) || (k == 2 && s.set.shut_lists)) }
 
 priv fn flow_card() -> model.Card { model.Card { place: .Flow, title: "Flow", round: true } }
 
 /// What stands under "Quick access".
 pub fn State.quick_rows(s: State) -> Vec<model.Card> {
-    let out: Vec<model.Card> = if s.flow_pinned { [flow_card()] } else { [] }
-    for c in s.pins { out.push(c.clone()) }
+    let out: Vec<model.Card> = if s.set.flow_pinned { [flow_card()] } else { [] }
+    for c in s.set.pins { out.push(c.clone()) }
     out
 }
 
 /// The top of its `i`th row in the window.
 pub fn State.quick_y(s: State, i: u64) -> f32 {
-    let head = if s.folded { SIDE_SPLIT } else { SIDE_HEAD_H }
-    SIDE_TOP + s.side_parts(head)[0] + head + SIDE_GAP + i.to_f32() * (SIDE_ROW_H + SIDE_GAP) - std.num.min(s.side_scroll, s.side_view().1)
+    let head = if s.set.folded { SIDE_SPLIT } else { SIDE_HEAD_H }
+    SIDE_TOP + s.side_parts(head)[0] + head + SIDE_GAP + i.to_f32() * (SIDE_ROW_H + SIDE_GAP) - std.num.min(s.side.scroll, s.side_view().1)
 }
 
 /// The height of each section of the sidebar, under a heading of `head` points.
@@ -810,14 +925,14 @@ pub fn State.side_parts(s: State, head: f32) -> [f32; 3] {
     let row = SIDE_ROW_H + SIDE_GAP
     let top = head + SIDE_GAP
     let quick = if s.is_shut(1) { 0 } else { s.quick_rows().len() }
-    let lists = if s.is_shut(2) { 0 } else { 1 + std.num.min(s.mine.len(), SIDE_LISTS) }
+    let lists = if s.is_shut(2) { 0 } else { 1 + std.num.min(s.lib.mine.len(), SIDE_LISTS) }
     [top + 6.0 * (NAV_H + SIDE_GAP), top + quick.to_f32() * row, top + lists.to_f32() * row + SIDE_END]
 }
 
 /// The height of what scrolls in the sidebar, and how far it does.
 pub fn State.side_view(s: State) -> (f32, f32) {
     let view = std.num.max(s.height - BAR_H - SIDE_TOP, 40.0)
-    let parts = s.side_parts(if s.folded { SIDE_SPLIT } else { SIDE_HEAD_H })
+    let parts = s.side_parts(if s.set.folded { SIDE_SPLIT } else { SIDE_HEAD_H })
     (view, std.num.max(parts[0] + parts[1] + parts[2] - view, 0.0))
 }
 
@@ -843,20 +958,28 @@ pub fn State.queue_part(s: State) -> ui.ListAt {
     list_part(std.num.min(s.queue_scroll, most), view, 0.0, TRACK_H, s.queue.len() - s.next_row())
 }
 
+/// How far the page is scrolled: what was asked for may be past its end by now.
+pub fn State.page_scroll(s: State) -> f32 { std.num.min(s.view.scroll, s.max_scroll()) }
+
+/// Where the first row of a long list stands in the window, and where its rows begin to show: under the pinned names of the columns there is none.
+pub fn State.rows_top(s: State) -> (f32, f32) {
+    let at = s.page_scroll()
+    (TOP_H + s.head_h() - at, if s.pinned_columns(at) { TOP_H + STICKY_H } else { TOP_H })
+}
+
 /// The row a dragged one would take: of the queue when it is open, or else of the page.
 pub fn State.drop_at(s: State, d: Drag) -> u64 {
     let queue = d.queue
     // Over a row of the sidebar, or a song of the page over the queue, the rows stay as they are.
-    if (if queue { s.side_at(d.x, d.y).is_some() } else { d.x < s.side_w() || d.x >= s.width - s.queue_w() }) { return d.row }
-    let (top, first, count) = if queue { (QUEUE_TOP - std.num.min(s.queue_scroll, s.queue_view().1), s.next_row(), s.queue.len()) } else { (TOP_H + s.head_h() - std.num.min(s.scroll, s.max_scroll()), 0u64, s.rows()) }
-    // Under the pinned names of the columns there is no row to take.
-    let y = if !queue && s.pinned_columns(std.num.min(s.scroll, s.max_scroll())) { std.num.max(d.y, TOP_H + STICKY_H) } else { d.y }
+    if (if queue { s.side_at(d.x, d.y).is_some() } else { !s.in_page(d.x) }) { return d.row }
+    let (top, first, count) = if queue { (QUEUE_TOP - std.num.min(s.queue_scroll, s.queue_view().1), s.next_row(), s.queue.len()) } else { (s.rows_top().0, 0u64, s.rows()) }
+    let y = if !queue && s.pinned_columns(s.page_scroll()) { std.num.max(d.y, s.rows_top().1) } else { d.y }
     std.num.min(first + (std.num.max(y - top, 0.0) / TRACK_H).to_u64(), std.num.max(count, 1) - 1)
 }
 
 /// The row that shows in place `i` of the list: as it would be if the dragged one were dropped now.
 pub fn State.shown_at(s: State, i: u64, queue: bool) -> u64 {
-    let .Some(d) = s.drag else { return i }
+    let .Some(d) = s.nav.drag else { return i }
     // A song that started playing while it was held has left the list.
     if d.queue != queue || (queue && d.row < s.next_row()) { return i }
     let to = s.drop_at(d)
@@ -865,40 +988,75 @@ pub fn State.shown_at(s: State, i: u64, queue: bool) -> u64 {
 
 /// The song being dragged.
 pub fn State.held(s: State) -> Option<model.Track> {
-    let .Some(d) = s.drag else { return .None }
+    let .Some(d) = s.nav.drag else { return .None }
     if d.queue { return if d.row < s.queue.len() { .Some(s.queue[d.row].clone()) } else { .None } }
-    if s.page is .Some(p) { if d.row < p.tracks.len() { return .Some(p.tracks[d.row].clone()) } }
+    if s.nav.page is .Some(p) { if d.row < p.tracks.len() { return .Some(p.tracks[d.row].clone()) } }
     .None
 }
 
 /// Whether the songs on screen can be put in another order: those of a playlist of one's own, as Deezer has them.
 pub fn State.movable(s: State) -> bool {
-    let .Some(p) = s.page else { return false }
+    let .Some(p) = s.nav.page else { return false }
     p.mine && p.place is .Playlist(_) && !s.picks()
 }
 
-/// The names of the tabs of a page; none when it has none.
-pub fn tabs_of(look: Look, p: model.Page) -> Vec<str> {
-    let out: Vec<str> = []
+/// What a tab of a page shows: a bit of everything, all its songs, one of its shelves, or what is told of who it is about.
+@derive(Copy, Eq)
+pub enum Shows { Front, Songs, Shelf(u64), About }
+
+/// The records of an artist's page: its first shelf of albums.
+pub fn records_at(p: model.Page) -> Option<u64> {
+    for i in 0..p.shelves.len() { if !p.shelves[i].albums.is_empty() { return .Some(i) } }
+    .None
+}
+
+/// The tabs of a page, with their names; none when it has none.
+pub fn tabs_of(look: Look, p: model.Page) -> Vec<(str, Shows)> {
+    let out: Vec<(str, Shows)> = []
+    // The records are in front already, under that name.
+    let front: Option<u64> = .None
     match p.place {
-        .Artist(_) => { out.push(look.tr("Discography")); out.push(look.tr("Top songs")) }
-        .Search(_) => { out.push(look.tr("All")); out.push(look.tr("Songs")) }
-        .Profile(_) => return [look.tr("Followers"), look.tr("Following")]
+        .Artist(_) => { out.push((look.tr("Discography"), .Front)); out.push((look.tr("Top songs"), .Songs)); front = records_at(p) }
+        .Search(_) => { out.push((look.tr("All"), .Front)); out.push((look.tr("Songs"), .Songs)) }
+        .Profile(_) => return [(look.tr("Followers"), .Shelf(0)), (look.tr("Following"), .Shelf(1))]
         _ => return out,
     }
-    for sh in p.shelves { if sh.title != look.tr("Discography") { out.push(sh.title.clone()) } }
-    if !p.about.is_empty() { out.push(look.tr("Biography")) }
+    for k in 0..p.shelves.len() { if front != .Some(k) { out.push((p.shelves[k].title.clone(), .Shelf(k))) } }
+    if !p.about.is_empty() { out.push((look.tr("Biography"), .About)) }
     out
+}
+
+/// What the open tab shows; a page without tabs is all front.
+pub fn State.tab_shows(s: State, p: model.Page) -> Shows {
+    if s.view.tab == 0 { return .Front }
+    let tabs = tabs_of(s.look, p)
+    // One that is gone shows nothing but the songs, until another is chosen.
+    if s.view.tab < tabs.len() { tabs[s.view.tab].1 } else { .Songs }
 }
 
 /// The cards of a shelf that show: a window of it, or all when it wraps.
 pub fn State.shown(s: State, k: u64, n: u64, per: u64) -> (u64, u64) {
-    let from = std.num.min(s.paged.lookup(k) ?? 0, if n == 0 { 0 } else { n - 1 })
+    let from = std.num.min(s.view.paged.lookup(k) ?? 0, if n == 0 { 0 } else { n - 1 })
     (from, std.num.min(from + per, n))
 }
 
 /// How many tiles stand side by side, and how many a shelf of songs shows at once.
 pub fn State.tiles_per(s: State) -> u64 { if s.content_w() >= 860.0 { 3 } else if s.content_w() >= 560.0 { 2 } else { 1 } }
+
+/// Where the song is by now.
+pub fn State.sung_ms(s: State) -> u64 { s.playing.at_ms + s.words.since_ms }
+
+/// Whether the words on screen move with the song: how often to look, in milliseconds. The ring that fills is the one that shows it.
+pub fn State.sings(s: State) -> Option<i64> {
+    if !s.words.open || !s.playing.on || s.playing.loading { return .None }
+    if s.words.lyrics is .Some(.Timed(lines)) { .Some(if intro(lines, s.sung_ms()).1 < 1.0 { 33 } else { 100 }) } else { .None }
+}
+
+/// Whether what plays is known to have words.
+pub fn State.has_words(s: State) -> bool {
+    let .Some(t) = s.playing.track else { return false }
+    t.id == s.words.of && (s.words.lyrics is .Some(.Timed(_) | .Plain(_)))
+}
 
 /// The line of timed words that is being sung.
 pub fn verse_at(lines: [model.Verse], ms: u64) -> u64 {
@@ -928,7 +1086,7 @@ pub fn clock(ms: u64) -> str {
 }
 
 /// How many tracks a page of shelves shows above them.
-pub fn State.top_tracks(s: State, p: model.Page) -> u64 { if s.tab == 1 { p.tracks.len() } else { std.num.min(p.tracks.len(), 6) } }
+pub fn State.top_tracks(s: State, p: model.Page) -> u64 { if s.view.tab == 1 { p.tracks.len() } else { std.num.min(p.tracks.len(), 6) } }
 
 pub fn count_of(look: Look, n: u64) -> str { if n == 1 { look.tr("1 song") } else { look.fill("{} songs", ["$n"]) } }
 
@@ -939,33 +1097,48 @@ priv fn want(mut out: Vec<Want>, had: Map<str, ui.ImageId>, url: str, size: u64,
 }
 
 /// The pictures on screen that nobody has asked for yet.
-pub fn State.wanted(s: State) -> Vec<Want> { s.pictures(s.images) }
+pub fn State.wanted(s: State) -> Vec<Want> {
+    let out = s.pictures(s.images)
+    if out.is_empty() { return out }
+    let seen = s.on_screen()
+    let fit: Vec<Want> = []
+    for w in move out { if seen.any({ k => k == cover_key(w.url, w.size) }) { fit.push(move w) } }
+    fit
+}
 
-/// The keys of all the pictures on screen.
-pub fn State.on_screen(s: State) -> Vec<str> { [cover_key(w.url, w.size) for w in s.pictures(Map.new())] }
+/// How many pictures are kept: the graphics host holds 256.
+pub const PICTURES: u64 = 240
+
+/// The keys of the pictures on screen, as many as are kept. With one more, each that came would push out another that
+/// shows, which would be asked for again, for ever.
+// shortcut: on a page with more than that the last shelves stay without covers; leave out those scrolled away if it is ever seen.
+pub fn State.on_screen(s: State) -> Vec<str> {
+    let all = s.pictures(Map.new())
+    [cover_key(all[i].url, all[i].size) for i in 0..std.num.min(all.len(), PICTURES)]
+}
 
 /// The pictures on screen that are not in `had`.
 priv fn State.pictures(s: State, had: Map<str, ui.ImageId>) -> Vec<Want> {
     let out: Vec<Want> = []
     if s.screen == .SignIn { return out }
-    if s.account is .Some(a) {
+    if s.lib.account is .Some(a) {
         want(mut out, had, a.picture, THUMB, true)
-        for c in s.pins { want(mut out, had, c.cover, THUMB, c.round) }
-        for i in 0..std.num.min(s.mine.len(), SIDE_LISTS) { want(mut out, had, s.mine[i].cover, THUMB) }
+        for c in s.set.pins { want(mut out, had, c.cover, THUMB, c.round) }
+        for i in 0..std.num.min(s.lib.mine.len(), SIDE_LISTS) { want(mut out, had, s.lib.mine[i].cover, THUMB) }
     }
     if s.over is .Quick { for c in s.quick_cards() { want(mut out, had, c.cover, THUMB, c.round) } }
-    if s.over is .Bell { for n in s.notices { want(mut out, had, n.cover, THUMB) } }
+    if s.over is .Bell { for n in s.lib.notices { want(mut out, had, n.cover, THUMB) } }
     if s.playing.track is .Some(t) {
         want(mut out, had, t.cover, THUMB)
-        if s.panel != .Closed { want(mut out, had, t.cover, HERO) }
+        if s.words.open { want(mut out, had, t.cover, HERO) }
     }
-    if s.queue_open {
+    if s.set.queue_open {
         let at = s.queue_part()
         if s.queue_at < s.queue.len() { want(mut out, had, s.queue[s.queue_at].cover, THUMB) }
         for i in std.num.max(at.first, 1)..at.end { want(mut out, had, s.queue[s.next_row() + i - 1].cover, THUMB) }
     }
-    if s.panel != .Closed { return out }
-    let .Some(p) = s.page else { return out }
+    if s.words.open { return out }
+    let .Some(p) = s.nav.page else { return out }
     match s.layout() {
         .Tracks => {
             if p.place is .Taste { .. } { want(mut out, had, p.cover, THUMB, true) } else { want(mut out, had, p.cover, HERO) }
@@ -975,16 +1148,16 @@ priv fn State.pictures(s: State, had: Map<str, ui.ImageId>) -> Vec<Want> {
         .Grid => {
             want(mut out, had, p.cover, HERO, true)
             let per = s.per_row()
-            let (a, b) = s.visible((s.cards.len() + per - 1) / per)
-            for i in a * per..std.num.min(b * per, s.cards.len()) { want(mut out, had, s.cards[i].cover, CARD, s.cards[i].round) }
+            let (a, b) = s.visible((s.nav.cards.len() + per - 1) / per)
+            for i in a * per..std.num.min(b * per, s.nav.cards.len()) { want(mut out, had, s.nav.cards[i].cover, CARD, s.nav.cards[i].round) }
         }
         .Shelves => {
             want(mut out, had, p.cover, HERO, true)
-            if s.tab < 2 { for i in 0..std.num.min(s.top_tracks(p), MOST) { want(mut out, had, p.tracks[i].cover, THUMB) } }
+            if s.view.tab < 2 { for i in 0..std.num.min(s.top_tracks(p), MOST) { want(mut out, had, p.tracks[i].cover, THUMB) } }
             for k in s.shelves_shown(p) {
                 let sh = p.shelves[k]
                 let cards = shelf_cards(s.look, sh)
-                let (a, b): (u64, u64) = if s.tab > 0 || sh.wrap { (0, std.num.min(cards.len(), MOST)) } else { s.shown(k, cards.len(), s.per_row()) }
+                let (a, b): (u64, u64) = if s.view.tab > 0 || sh.wrap { (0, std.num.min(cards.len(), MOST)) } else { s.shown(k, cards.len(), s.per_row()) }
                 for i in a..b { want(mut out, had, cards[i].cover, CARD, cards[i].round) }
                 let (c, d) = s.shown(k, sh.tracks.len(), s.tiles_per() * 3)
                 for i in c..d { want(mut out, had, sh.tracks[i].cover, THUMB) }
@@ -1000,22 +1173,23 @@ priv const SHELVES: u64 = 20
 
 /// The shelves the open tab shows.
 pub fn State.shelves_shown(s: State, p: model.Page) -> Vec<u64> {
-    if s.tab == 0 { return [k for k in 0..std.num.min(p.shelves.len(), SHELVES)] }
-    let names = tabs_of(s.look, p)
-    if s.tab >= names.len() { return [] }
-    [k for k in 0..p.shelves.len() if p.shelves[k].title == names[s.tab] && s.tab > 1]
+    match s.tab_shows(p) {
+        .Front => [k for k in 0..std.num.min(p.shelves.len(), SHELVES)]
+        .Shelf(k) => [k]
+        .Songs | .About => []
+    }
 }
 
 /// What the drawer of "Quick access" offers in its open tab.
 pub fn State.quick_cards(s: State) -> Vec<model.Card> {
-    let all: Vec<model.Card> = if s.quick_tab == 0 {
+    let all: Vec<model.Card> = if s.side.quick_tab == 0 {
         let out: Vec<model.Card> = [flow_card()]
-        for c in move shelf_cards(s.look, model.Shelf { title: "", playlists: s.mine.clone() }) { out.push(move c) }
+        for c in move shelf_cards(s.look, model.Shelf { title: "", playlists: s.lib.mine.clone() }) { out.push(move c) }
         out
-    } else if s.quick_tab == 1 {
-        s.my_albums.clone()
+    } else if s.side.quick_tab == 1 {
+        s.lib.my_albums.clone()
     } else {
-        s.my_artists.clone()
+        s.lib.my_artists.clone()
     }
     all.truncate(MOST)
     all
@@ -1023,20 +1197,20 @@ pub fn State.quick_cards(s: State) -> Vec<model.Card> {
 
 /// Whether a playlist was made by the person.
 pub fn State.is_mine(s: State, id: str) -> bool {
-    for p in s.mine { if p.id == id { return p.mine } }
+    for p in s.lib.mine { if p.id == id { return p.mine } }
     false
 }
 
 /// The playlist on screen, when the person can take this song out of it.
 pub fn State.removable(s: State, t: model.Track) -> Option<str> {
-    let .Some(p) = s.page else { return .None }
+    let .Some(p) = s.nav.page else { return .None }
     let .Playlist(id) = p.place else { return .None }
     if p.mine { for x in p.tracks { if x.id == t.id { return .Some(id.clone()) } } }
     .None
 }
 
 pub fn State.pinned(s: State, place: model.Place) -> bool {
-    if place == .Flow { return s.flow_pinned }
-    for c in s.pins { if c.place == place { return true } }
+    if place == .Flow { return s.set.flow_pinned }
+    for c in s.set.pins { if c.place == place { return true } }
     false
 }
