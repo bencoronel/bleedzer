@@ -30,7 +30,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 lld-19 patchelf unzip \
             libcurl4-openssl-dev libpulse-dev libsystemd-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
-            libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev libvulkan-dev dbus xdg-utils libsecret-tools
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev libvulkan-dev mesa-vulkan-drivers dbus xdg-utils libsecret-tools
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
 
       - run: sudo env "PATH=$PATH" tools/ffmpeg.sh /usr/local
