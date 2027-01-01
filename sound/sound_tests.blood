@@ -3,8 +3,11 @@ namespace sound
 fn le(mut b: std.bytes.Bytes, v: u32) { b.push_u32_le(v) }
 
 /// A mono 8 kHz 16-bit WAV of a square wave.
-fn wav(ms: u64) -> std.bytes.Bytes {
-    let data = ms * 16
+fn wav(ms: u64) -> std.bytes.Bytes { wav_at(ms, 8000) }
+
+fn wav_at(ms: u64, rate: u32) -> std.bytes.Bytes {
+    let frames = ms * rate.to_u64() / 1000
+    let data = frames * 2
     let b = std.bytes.Bytes.with_capacity(data + 44)
     b.push_str("RIFF")
     le(mut b, (data + 36).to_u32())
@@ -12,21 +15,21 @@ fn wav(ms: u64) -> std.bytes.Bytes {
     le(mut b, 16)
     b.push_u16_le(1)
     b.push_u16_le(1)
-    le(mut b, 8000)
-    le(mut b, 16000)
+    le(mut b, rate)
+    le(mut b, rate * 2)
     b.push_u16_le(2)
     b.push_u16_le(16)
     b.push_str("data")
     le(mut b, data.to_u32())
-    for i in 0..ms * 8 { b.push_u16_le(if i / 20 % 2 == 0 { 1000 } else { 64536 }) }
+    for i in 0..frames { b.push_u16_le(if i / 20 % 2 == 0 { 1000 } else { 64536 }) }
     b
 }
 
-/// Gives mpv's threads time, where there is no event to wait for.
+/// Gives the engine's threads time, where there is no event to wait for.
 fn settle(ms: i64) needs { std.tasks.Tasks } { std.tasks.sleep(std.time.millis(ms)) ?? () }
 
 /// Polls until `done`, for at most 10 s.
-fn until(s: Speaker, done: State -> bool) -> State needs { Mpv, std.tasks.Tasks, std.test.Asserts } fails { std.tasks.Cancelled } {
+fn until(s: Speaker, done: State -> bool) -> State needs { Engine, std.tasks.Tasks, std.test.Asserts } fails { std.tasks.Cancelled } {
     for _ in 0..1000 {
         let now = s.state()
         if done(now) { return now }
@@ -37,14 +40,14 @@ fn until(s: Speaker, done: State -> bool) -> State needs { Mpv, std.tasks.Tasks,
     s.state()
 }
 
-fn start(s: Speaker, clip: std.bytes.Bytes) needs { Mpv } {
+fn start(s: Speaker, clip: std.bytes.Bytes) needs { Engine } {
     s.begin(.Some(clip.len()))
     s.push(clip.view_of())
     s.finish()
 }
 
 test "plays to the end, and can go back" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         s.volume(0.5)
@@ -65,7 +68,7 @@ test "plays to the end, and can go back" {
 }
 
 test "an appended track goes on where the first one ends, once that has sounded" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         start(s, wav(900))
@@ -75,7 +78,7 @@ test "an appended track goes on where the first one ends, once that has sounded"
         assert !before.turned
         let from: u64 = std.perf.now_ns()
         let there = until(s) { now => now.turned || now.ended || now.failed }?
-        // Not when mpv has read the first one to its end, some tenths before.
+        // Not when it has decoded the first one to its end, some tenths before.
         assert there.turned && !there.ended && there.total_ms == 1200 && std.perf.now_ns() - from > 700_000_000
         assert !s.state().turned
         let end = until(s) { now => now.ended || now.failed }?
@@ -83,8 +86,29 @@ test "an appended track goes on where the first one ends, once that has sounded"
     }
 }
 
+test "an appended track of another rate follows too, and can be let go" {
+    provide { Engine, std.tasks.PoolTasks } {
+        let s = Speaker.with_output("null")?
+        defer s.close()
+        let clip = wav_at(700, 16000)
+        start(s, wav(600))
+        s.append(clip.view_of())
+        let from: u64 = std.perf.now_ns()
+        let there = until(s) { now => now.turned || now.ended || now.failed }?
+        assert there.turned && !there.ended && there.total_ms == 700 && there.at_ms < 100 && std.perf.now_ns() - from > 500_000_000
+        let end = until(s) { now => now.ended || now.turned || now.failed }?
+        assert end.ended && !end.turned && end.at_ms == 700
+        start(s, wav(600))
+        s.append(clip.view_of())
+        settle(200)
+        s.unappend()
+        let alone = until(s) { now => now.ended || now.turned || now.failed }?
+        assert alone.ended && !alone.turned && alone.total_ms == 600
+    }
+}
+
 test "an appended track can be let go, or gone to at once" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         let clip = wav(5000)
@@ -109,7 +133,7 @@ test "an appended track can be let go, or gone to at once" {
 }
 
 test "an appended track can take over from the same place, playing or paused" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         for paused in [false, true] {
@@ -142,7 +166,7 @@ test "an appended track can take over from the same place, playing or paused" {
 }
 
 test "seeks, also before it has loaded, and pauses" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         s.pause()
@@ -159,7 +183,7 @@ test "seeks, also before it has loaded, and pauses" {
 }
 
 test "the old position never shows after a seek" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         start(s, wav(60000))
@@ -178,7 +202,7 @@ test "the old position never shows after a seek" {
 }
 
 test "a seek past what has arrived waits for it" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         let clip = wav(60000)
@@ -197,7 +221,7 @@ test "a seek past what has arrived waits for it" {
 }
 
 test "bytes can arrive from another thread" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         s.begin(.None)
@@ -225,7 +249,7 @@ test "bytes can arrive from another thread" {
 }
 
 test "a track can be dropped or closed while it waits for bytes" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         s.begin(.Some(100000))
@@ -241,7 +265,7 @@ test "a track can be dropped or closed while it waits for bytes" {
 }
 
 test "50 quick changes leave the last track playing" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         let clip = wav(2000)
@@ -259,7 +283,7 @@ test "50 quick changes leave the last track playing" {
 }
 
 test "what is not sound fails, and so does a missing output" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         defer s.close()
         s.begin(.None)
@@ -276,7 +300,7 @@ test "what is not sound fails, and so does a missing output" {
 }
 
 test "a feed outlives its speaker" {
-    provide { Mpv, std.tasks.PoolTasks } {
+    provide { Engine, std.tasks.PoolTasks } {
         let s = Speaker.with_output("null")?
         s.begin(.None)
         let feed = s.feed()

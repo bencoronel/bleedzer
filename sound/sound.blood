@@ -1,7 +1,7 @@
 /// Sound.
 namespace sound
 
-pub shareable extern service Mpv {
+pub shareable extern service Engine {
     priv fn open(ao: [u8]) -> u64 = "bs_new"
     priv fn begin(h: u64, size: u64) = "bs_begin"
     priv fn track(h: u64) -> u64 = "bs_track"
@@ -17,7 +17,7 @@ pub shareable extern service Mpv {
     priv fn close(h: u64) = "bs_close"
 }
 
-/// libmpv could not be started, or has no such output.
+/// The engine could not be started.
 @derive(Copy, Show)
 pub struct Failed {}
 
@@ -36,51 +36,51 @@ pub struct State {
 /// brings the bytes takes a `Feed`. Call `state` regularly: a seek asked while loading is applied there.
 pub linear struct Speaker { priv h: u64 }
 
-pub fn Speaker.new() -> Speaker needs { Mpv } fails { Failed } { Speaker.with_output("")? }
+pub fn Speaker.new() -> Speaker needs { Engine } fails { Failed } { Speaker.with_output("")? }
 
-/// Through the mpv audio output of that name; "null" is silent, for tests.
-pub fn Speaker.with_output(ao: str) -> Speaker needs { Mpv } fails { Failed } {
-    let h = Mpv.open(std.bytes.of_str(ao))
+/// "" is the system's output and "null" a silent one, for tests. With any other, every track fails.
+pub fn Speaker.with_output(ao: str) -> Speaker needs { Engine } fails { Failed } {
+    let h = Engine.open(std.bytes.of_str(ao))
     if h == 0 { fail Failed {} }
     Speaker { h }
 }
 
 /// Drops the track that plays and starts another, of `size` bytes if that is known. Stays paused if paused.
-pub fn Speaker.begin(s: Speaker, size: Option<u64>) needs { Mpv } { Mpv.begin(s.h, size ?? 0) }
-pub fn Speaker.push(s: Speaker, bytes: [u8]) needs { Mpv } { let _ = s.feed().push(bytes) }
+pub fn Speaker.begin(s: Speaker, size: Option<u64>) needs { Engine } { Engine.begin(s.h, size ?? 0) }
+pub fn Speaker.push(s: Speaker, bytes: [u8]) needs { Engine } { let _ = s.feed().push(bytes) }
 /// All the bytes are in.
-pub fn Speaker.finish(s: Speaker) needs { Mpv } { s.feed().finish() }
+pub fn Speaker.finish(s: Speaker) needs { Engine } { s.feed().finish() }
 
 /// A whole track, to sound right where the current one ends, with no silence between them. Only the last one counts.
-pub fn Speaker.append(s: Speaker, bytes: [u8]) needs { Mpv } { Mpv.append(s.h, bytes) }
-pub fn Speaker.unappend(s: Speaker) needs { Mpv } { Mpv.unappend(s.h) }
+pub fn Speaker.append(s: Speaker, bytes: [u8]) needs { Engine } { Engine.append(s.h, bytes) }
+pub fn Speaker.unappend(s: Speaker) needs { Engine } { Engine.unappend(s.h) }
 /// Goes to the appended track now, unless it is there already.
-pub fn Speaker.turn(s: Speaker) needs { Mpv } { Mpv.turn(s.h) }
+pub fn Speaker.turn(s: Speaker) needs { Engine } { Engine.turn(s.h) }
 
 /// Where the bytes of one track go, from any thread. It stays safe after the next `begin` or `close`.
 @derive(Copy)
 pub struct Feed { priv h: u64, priv track: u64 }
 
 /// The feed of the track that `begin` started last.
-pub fn Speaker.feed(s: Speaker) -> Feed needs { Mpv } { Feed { h: s.h, track: Mpv.track(s.h) } }
+pub fn Speaker.feed(s: Speaker) -> Feed needs { Engine } { Feed { h: s.h, track: Engine.track(s.h) } }
 /// False once that track has been dropped: stop fetching it.
-pub fn Feed.push(f: Feed, bytes: [u8]) -> bool needs { Mpv } { Mpv.push(f.h, f.track, bytes) }
-pub fn Feed.finish(f: Feed) needs { Mpv } { Mpv.finish(f.h, f.track) }
-pub fn Speaker.play(s: Speaker) needs { Mpv } { Mpv.pause(s.h, 0) }
-pub fn Speaker.pause(s: Speaker) needs { Mpv } { Mpv.pause(s.h, 1) }
-pub fn Speaker.seek(s: Speaker, ms: u64) needs { Mpv } { Mpv.seek(s.h, ms) }
+pub fn Feed.push(f: Feed, bytes: [u8]) -> bool needs { Engine } { Engine.push(f.h, f.track, bytes) }
+pub fn Feed.finish(f: Feed) needs { Engine } { Engine.finish(f.h, f.track) }
+pub fn Speaker.play(s: Speaker) needs { Engine } { Engine.pause(s.h, 0) }
+pub fn Speaker.pause(s: Speaker) needs { Engine } { Engine.pause(s.h, 1) }
+pub fn Speaker.seek(s: Speaker, ms: u64) needs { Engine } { Engine.seek(s.h, ms) }
 /// The gain, 0 to 1. The caller applies the curve.
-pub fn Speaker.volume(s: Speaker, v: f32) needs { Mpv } { Mpv.volume(s.h, v) }
+pub fn Speaker.volume(s: Speaker, v: f32) needs { Engine } { Engine.volume(s.h, v) }
 
-pub fn Speaker.state(s: Speaker) -> State needs { Mpv } {
+pub fn Speaker.state(s: Speaker) -> State needs { Engine } {
     let at_ms: u64 = 0
     let total_ms: u64 = 0
     let flags: u32 = 0
-    Mpv.state(s.h, mut at_ms, mut total_ms, mut flags)
+    Engine.state(s.h, mut at_ms, mut total_ms, mut flags)
     State { at_ms, total_ms, ended: flags & 1 != 0, failed: flags & 2 != 0, turned: flags & 4 != 0 }
 }
 
-pub fn Speaker.close(move s: Speaker) needs { Mpv } {
+pub fn Speaker.close(move s: Speaker) needs { Engine } {
     let Speaker { h } = s
-    Mpv.close(h)
+    Engine.close(h)
 }

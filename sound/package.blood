@@ -1,12 +1,28 @@
-/// Sound through libmpv, from bytes in memory.
+/// Sound: our own engine, over FFmpeg to decode and the output of each system to be heard, from bytes in memory.
 Package {
     name: "sound"
+    caps: []
+    test_caps: [.Scheduler]
     ffi: Ffi {
         symbols: ["bs_*"]
         linux: Link {
-            c_sources: ["sound.c"]
+            c_sources: ["sound.c", "decode.c", "out_null.c", "out_linux.c"]
+            c_flags: ["-std=c17", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra"]
+            libs: ["avformat", "avcodec", "avutil", "swresample", "pulse"]
+            ld_flags: ["-L/usr/local/lib"] // where tools/ffmpeg.sh puts it for the package
+        }
+        macos: Link {
+            c_sources: ["sound.c", "decode.c", "out_null.c", "out_mac.c"]
+            c_flags: ["-std=c17", "-I/usr/local/include", "-O2", "-Wall", "-Wextra"]
+            libs: ["avformat", "avcodec", "avutil", "swresample"]
+            frameworks: ["AudioToolbox", "CoreAudio"]
+            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"] // the same
+        }
+        windows: Link {
+            c_sources: ["sound.c", "decode.c", "out_null.c", "out_win.c"]
+            include_dirs: ["win"]
             c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"]
-            libs: ["mpv", "m"]
+            libs: ["avformat", "avcodec", "avutil", "swresample", "ole32", "avrt"]
         }
     }
 }

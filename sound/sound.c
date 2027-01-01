@@ -1,58 +1,53 @@
-// The speaker for the sound package, on libmpv. Every mpv call is async, so none blocks the caller.
-#include <math.h>
-#include <mpv/client.h>
-#include <mpv/stream_cb.h>
-#include <pthread.h>
-#include <stdbool.h>
-#include <stdint.h>
+// The speaker for the sound package. A worker decodes ahead into a ring and the output takes from it, so neither the
+// network nor the decoder is ever waited for by what sounds, nor by the caller.
+//
+// Locks, in the order they are taken: all_mu, out_mu, the output's own, mu, a track's.
+#include "engine.h"
+#include <libavutil/log.h>
+#include <libavutil/time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-#define LIMIT ((size_t)512 << 20)
-#define TAIL 128
-// A live station never ends: past KEEP, what has been read is let go, but for its last half.
-#ifndef KEEP
-#define KEEP ((size_t)64 << 20)
-#endif
-
-// The bytes of one track. Held by the speaker and by each open mpv stream.
-typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-    uint8_t *buf;
-    size_t len, cap;
-    uint64_t size; // 0: unknown
-    uint64_t base, read; // where buf begins, and the furthest byte read
-    bool done, dead, loaded;
-    int refs;
-    uint64_t gen;
-} track;
-
-typedef struct {
-    track *t;
-    uint64_t pos;
-} cursor;
+#define RING ((size_t)1 << 16) // frames: a second and a half at 44100
+#define START_MS 50 // decoded before a track begins to sound
+#define STALL_MS 500 // the same once the bytes have run short, so that it does not stutter
+#define OUTPUT_TRIES 10
 
 typedef struct speaker {
     struct speaker *next;
     uint64_t id;
-    mpv_handle *mpv;
-    pthread_mutex_t mu; // guards cur and queued
+    bool silent, nowhere;
+    pthread_t worker;
+
+    pthread_mutex_t out_mu; // guards out
+    out *out;
+
+    pthread_mutex_t mu; // guards the rest
+    pthread_cond_t cv; // wakes the worker
+    bool quit, lost; // lost: the output has gone away
     track *cur, *queued; // queued: whole, and goes on where cur ends
-    // The rest belongs to the thread that controls.
-    uint64_t made, gen, at_ms, total_ms;
-    int64_t next_entry;
-    // mpv is on what was next, but the end of the old one still sounds; and it is over, not told yet.
-    bool crossing, turned;
-    uint64_t next_total_ms;
-    int64_t end_us; // mpv says a track has ended when it is all in the output, which still has to sound
-    int64_t entry, seek_ms; // -1: none
-    // Until a seek is over mpv still tells the old position. Orders not answered yet, what comes next, and when to give up.
-    int asked;
-    enum { SETTLED, TO_SEEK, TO_RESTART } turn;
-    int64_t until_us;
-    bool paused, loaded, ended, failed;
+    uint64_t made; // tracks so far
+    uint64_t turn, from; // each start or seek is a turn, which begins at `from` ms of cur
+
+    // Frames, counted from the start of the turn: decoded, given to the output, and heard.
+    float ring[RING * 2];
+    uint64_t written, taken, heard;
+    int rate;
+    bool over; // all of the track is in the ring
+    bool resting; // the output has been left alone
+    int need_ms; // to have in the ring before going on
+    // What the output has: how much when it was last known, the silence at its end, and the sound before that.
+    uint64_t held, quiet, run;
+    int64_t held_at; // 0: it stands still
+
+    // In the ring, `queued` begins at mark; and the output has begun with it, but the end of the old one still sounds.
+    bool joined, crossing;
+    uint64_t mark, zero; // zero: where the track that sounds began
+    uint64_t base_ms, total_ms, next_total_ms;
+    bool paused, failed, turned;
+    float volume, gain;
 } speaker;
 
 // Handles are numbers, never reused, so a feed that outlives its speaker finds nothing.
@@ -60,295 +55,385 @@ static pthread_mutex_t all_mu = PTHREAD_MUTEX_INITIALIZER;
 static speaker *all;
 static uint64_t ids;
 
-static void track_drop(track *t) {
-    pthread_mutex_lock(&t->mu);
-    int left = --t->refs;
-    pthread_mutex_unlock(&t->mu);
-    if (left) return;
-    pthread_mutex_destroy(&t->mu);
-    pthread_cond_destroy(&t->cv);
-    free(t->buf);
-    free(t);
-}
-
-static void track_set(track *t, bool *flag) {
-    pthread_mutex_lock(&t->mu);
-    *flag = true;
-    pthread_cond_broadcast(&t->cv);
-    pthread_mutex_unlock(&t->mu);
-}
-
-static int64_t cb_read(void *cookie, char *out, uint64_t want) {
-    cursor *c = cookie;
-    track *t = c->t;
-    int64_t n = 0;
-    pthread_mutex_lock(&t->mu);
-    for (;;) {
-        if (t->dead) { n = -1; break; }
-        if (c->pos < t->base) c->pos = t->base;
-        if (c->pos < t->base + t->len) {
-            size_t at = (size_t)(c->pos - t->base);
-            n = (int64_t)(t->len - at < want ? t->len - at : want);
-            memcpy(out, t->buf + at, (size_t)n);
-            break;
-        }
-        if (t->done || (t->size && c->pos >= t->size)) break;
-        // While opening, lavf peeks at the last bytes (ID3v1); waiting would delay the start to the end of the download.
-        if (!t->loaded && t->size > TAIL && c->pos >= t->size - TAIL) {
-            n = (int64_t)(t->size - c->pos < want ? t->size - c->pos : want);
-            memset(out, 0, (size_t)n);
-            break;
-        }
-        pthread_cond_wait(&t->cv, &t->mu);
-    }
-    if (n > 0) c->pos += (uint64_t)n;
-    if (c->pos > t->read) t->read = c->pos;
-    pthread_mutex_unlock(&t->mu);
-    return n;
-}
-
-static int64_t cb_seek(void *cookie, int64_t to) {
-    cursor *c = cookie;
-    if (to < 0) return MPV_ERROR_GENERIC;
-    pthread_mutex_lock(&c->t->mu);
-    c->pos = (uint64_t)to;
-    pthread_mutex_unlock(&c->t->mu);
-    return to;
-}
-
-static int64_t cb_size(void *cookie) {
-    track *t = ((cursor *)cookie)->t;
-    pthread_mutex_lock(&t->mu);
-    int64_t n = t->size ? (int64_t)t->size : t->done ? (int64_t)(t->base + t->len) : MPV_ERROR_UNSUPPORTED;
-    pthread_mutex_unlock(&t->mu);
-    return n;
-}
-
-static void cb_close(void *cookie) {
-    cursor *c = cookie;
-    track_drop(c->t);
-    free(c);
-}
-
-static int cb_open(void *user, char *uri, mpv_stream_cb_info *info) {
-    speaker *s = user;
-    unsigned long long gen = 0;
-    cursor *c = calloc(1, sizeof *c);
-    if (!c || sscanf(uri, "bleedzer://%llu", &gen) != 1) goto no;
-    pthread_mutex_lock(&s->mu);
-    track *t = s->cur && s->cur->gen == gen ? s->cur : s->queued && s->queued->gen == gen ? s->queued : NULL;
-    if (t) {
-        c->t = t;
-        pthread_mutex_lock(&c->t->mu);
-        c->t->refs++;
-        pthread_mutex_unlock(&c->t->mu);
-    }
-    pthread_mutex_unlock(&s->mu);
-    if (!c->t) goto no;
-    // No cancel_fn: mpv 0.42 can call it on a cookie it has already closed. Dropping the track wakes its reads.
-    *info = (mpv_stream_cb_info){ .cookie = c, .read_fn = cb_read, .seek_fn = cb_seek, .size_fn = cb_size, .close_fn = cb_close };
-    return 0;
-no:
-    free(c);
-    return MPV_ERROR_LOADING_FAILED;
-}
-
-#define SEEK_ID UINT64_MAX
-
-static void command(speaker *s, uint64_t id, const char **args) { mpv_command_async(s->mpv, id, args); }
-
-static void set_pause(speaker *s) {
-    int flag = s->paused;
-    mpv_set_property_async(s->mpv, 0, "pause", MPV_FORMAT_FLAG, &flag);
-}
-
-static void seek_now(speaker *s, int64_t ms) {
-    char secs[32];
-    // Integers only: the decimal point of %f follows the locale.
-    snprintf(secs, sizeof secs, "%lld.%03lld", (long long)(ms / 1000), (long long)(ms % 1000));
-    s->asked++;
-    s->turn = TO_SEEK;
-    // What cannot be sought in never says so: its position must not stay still for good.
-    s->until_us = mpv_get_time_us(s->mpv) + 2000000;
-    command(s, SEEK_ID, (const char *[]){ "seek", secs, "absolute+exact", NULL });
-}
-
 static void track_free(track *t) {
     if (!t) return;
-    track_set(t, &t->dead);
+    track_set(t, &t->dead, true);
     track_drop(t);
 }
 
-// Swaps the current track, waking whoever waits on the old one.
-static void replace(speaker *s, track *t) {
-    pthread_mutex_lock(&s->mu);
-    track *old = s->cur;
-    s->cur = t;
-    pthread_mutex_unlock(&s->mu);
-    track_free(old);
+static uint64_t least(uint64_t a, uint64_t b) { return a < b ? a : b; }
+
+// --- With mu held
+
+static uint64_t held_now(const speaker *s, int64_t now) {
+    if (!s->held_at || now <= s->held_at) return s->held;
+    uint64_t gone = (uint64_t)(now - s->held_at) * (uint64_t)s->rate / 1000000;
+    return gone < s->held ? s->held - gone : 0;
 }
 
-// Takes the next track out of its place.
-static track *take_next(speaker *s) {
+static void listen(speaker *s, int64_t now) {
+    uint64_t held = held_now(s, now);
+    uint64_t heard = s->taken - least(s->run, held > s->quiet ? held - s->quiet : 0);
+    if (heard > s->heard) s->heard = heard;
+    if (s->crossing && s->heard >= s->mark) {
+        s->crossing = false;
+        s->turned = true;
+        s->zero = s->mark;
+        s->base_ms = 0;
+        s->total_ms = s->next_total_ms;
+        pthread_cond_broadcast(&s->cv);
+    }
+    if (s->over && s->queued && s->heard == s->written) pthread_cond_broadcast(&s->cv);
+}
+
+static bool enough(const speaker *s) {
+    uint64_t have = s->written - s->taken;
+    return s->over || have >= least((uint64_t)s->need_ms * (uint64_t)s->rate / 1000, RING / 2);
+}
+
+// Forgets what is decoded, to begin at ms of cur.
+static void turn_to(speaker *s, uint64_t ms) {
+    s->turn++;
+    s->from = s->base_ms = ms;
+    s->written = s->taken = s->heard = s->zero = s->mark = 0;
+    s->held = s->quiet = s->run = 0;
+    s->held_at = 0;
+    s->over = s->joined = s->crossing = s->failed = false;
+    s->resting = true;
+    s->need_ms = START_MS;
+    if (s->cur) track_set(s->cur, &s->cur->stir, true);
+    pthread_cond_broadcast(&s->cv);
+}
+
+// --- The output
+
+static size_t on_fill(void *user, float *to, size_t frames, size_t held) {
+    speaker *s = user;
     pthread_mutex_lock(&s->mu);
-    track *t = s->queued;
-    s->queued = NULL;
+    if (s->paused || s->resting) { pthread_mutex_unlock(&s->mu); return 0; }
+    size_t n = 0;
+    if (enough(s)) {
+        s->need_ms = 0;
+        n = (size_t)least(s->written - s->taken, frames);
+    }
+    if (n < frames && !s->over && !s->need_ms) s->need_ms = STALL_MS;
+    float gain = s->gain, step = 100.0f / (float)s->rate; // from nothing to all in 10 ms: no clicks
+    for (size_t i = 0; i < n; i++) {
+        const float *in = s->ring + (s->taken + i) % RING * 2;
+        gain = gain < s->volume ? (gain + step < s->volume ? gain + step : s->volume) : (gain - step > s->volume ? gain - step : s->volume);
+        to[2 * i] = in[0] * gain;
+        to[2 * i + 1] = in[1] * gain;
+    }
+    s->gain = gain;
+    memset(to + 2 * n, 0, (frames - n) * 2 * sizeof *to);
+    s->taken += n;
+    if (n) s->run = s->quiet ? n : s->run + n;
+    s->quiet = n ? frames - n : s->quiet + frames;
+    s->held = held + frames;
+    s->held_at = av_gettime_relative();
+    if (s->joined && s->taken > s->mark) {
+        s->joined = false;
+        s->crossing = true;
+        track_free(s->cur);
+        s->cur = s->queued;
+        s->queued = NULL;
+    }
+    // By now all has been heard, however far the output is.
+    if (s->quiet > s->held + (uint64_t)s->rate) {
+        s->resting = true;
+        s->held = 0;
+    }
+    listen(s, s->held_at);
+    if (s->written - s->taken <= RING / 2) pthread_cond_broadcast(&s->cv);
     pthread_mutex_unlock(&s->mu);
-    s->next_entry = -1;
+    return frames;
+}
+
+static void on_gone(void *user) {
+    speaker *s = user;
+    pthread_mutex_lock(&s->mu);
+    s->lost = true;
+    pthread_cond_broadcast(&s->cv);
+    pthread_mutex_unlock(&s->mu);
+}
+
+// Has the output run or stand still, as things are now.
+static void settle(speaker *s) {
+    pthread_mutex_lock(&s->out_mu);
+    pthread_mutex_lock(&s->mu);
+    if (s->resting && !s->paused && s->written > s->taken && enough(s)) s->resting = false;
+    bool on = s->out && !s->paused && !s->resting;
+    int64_t now = av_gettime_relative();
+    if (!on) s->held = held_now(s, now);
+    s->held_at = on ? (s->held_at ? s->held_at : now) : 0;
+    pthread_mutex_unlock(&s->mu);
+    if (s->out) s->out->run(s->out, on);
+    pthread_mutex_unlock(&s->out_mu);
+}
+
+// For whoever controls: swaps the track, or not, and begins at ms of it.
+static void begin(speaker *s, track *t, bool swap, uint64_t ms) {
+    pthread_mutex_lock(&s->out_mu);
+    pthread_mutex_lock(&s->mu);
+    if (swap) {
+        track_free(s->cur);
+        track_free(s->queued);
+        s->cur = t;
+        s->queued = NULL;
+        s->total_ms = 0;
+        s->turned = false;
+    }
+    if (!swap) s->gain = 0;
+    turn_to(s, ms);
+    s->failed = !s->cur;
+    pthread_mutex_unlock(&s->mu);
+    if (s->out) {
+        s->out->run(s->out, false);
+        s->out->flush(s->out);
+    }
+    pthread_mutex_unlock(&s->out_mu);
+}
+
+// --- The worker
+
+// Opens the output at that rate, unless it is there.
+static bool output(speaker *s, int rate) {
+    pthread_mutex_lock(&s->out_mu);
+    pthread_mutex_lock(&s->mu);
+    bool there = s->out && !s->lost && s->rate == rate;
+    out *old = there ? NULL : s->out;
+    if (!there) {
+        s->out = NULL;
+        s->rate = rate;
+        s->lost = false;
+        s->held = 0;
+        s->held_at = 0;
+    }
+    pthread_mutex_unlock(&s->mu);
+    pthread_mutex_unlock(&s->out_mu);
+    if (there) return true;
+    if (old) old->close(old);
+    out_calls calls = { on_fill, on_gone, s };
+    out *new = s->nowhere ? NULL : s->silent ? out_null(rate, calls) : out_system(rate, calls);
+    pthread_mutex_lock(&s->out_mu);
+    s->out = new;
+    pthread_mutex_unlock(&s->out_mu);
+    return new != NULL;
+}
+
+// The output is wanted, and is not there.
+static bool missed(const speaker *s) { return s->lost && !s->paused && s->written > s->taken; }
+
+// Gets the output back, which may take a while: a sound server that starts again, say.
+static void revive(speaker *s) {
+    for (int i = 0; i < OUTPUT_TRIES; i++) {
+        pthread_mutex_lock(&s->mu);
+        uint64_t turn = s->turn;
+        int rate = s->rate;
+        if (i) {
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += 500000000;
+            if (until.tv_nsec >= 1000000000) { until.tv_sec++; until.tv_nsec -= 1000000000; }
+            while (!s->quit && turn == s->turn && pthread_cond_timedwait(&s->cv, &s->mu, &until) == 0) {}
+        }
+        bool stop = s->quit || turn != s->turn;
+        pthread_mutex_unlock(&s->mu);
+        if (stop) return;
+        if (output(s, rate)) { settle(s); return; }
+    }
+    pthread_mutex_lock(&s->mu);
+    s->failed = true;
+    pthread_mutex_unlock(&s->mu);
+}
+
+// Whether what is decoded of the track `gen` in that turn is still wanted.
+static bool wanted(const speaker *s, uint64_t turn, uint64_t gen) {
+    return !s->quit && turn == s->turn && !s->failed && ((s->cur && s->cur->gen == gen) || (s->joined && s->queued && s->queued->gen == gen));
+}
+
+static bool put(speaker *s, uint64_t turn, uint64_t gen, const float *pcm, size_t n) {
+    pthread_mutex_lock(&s->mu);
+    while (n) {
+        while (wanted(s, turn, gen) && !missed(s) && s->written - s->taken == RING) pthread_cond_wait(&s->cv, &s->mu);
+        if (!wanted(s, turn, gen)) break;
+        if (missed(s)) {
+            pthread_mutex_unlock(&s->mu);
+            revive(s);
+            pthread_mutex_lock(&s->mu);
+            continue;
+        }
+        size_t at = (size_t)(s->written % RING), k = (size_t)least(least(RING - (s->written - s->taken), RING - at), n);
+        memcpy(s->ring + at * 2, pcm, k * 2 * sizeof *pcm);
+        s->written += k;
+        pcm += k * 2;
+        n -= k;
+        if (s->resting && !s->paused && enough(s)) {
+            pthread_mutex_unlock(&s->mu);
+            settle(s);
+            pthread_mutex_lock(&s->mu);
+        }
+    }
+    pthread_mutex_unlock(&s->mu);
+    return !n;
+}
+
+// What the worker does next: a new turn, the track that is queued, or nothing for now.
+static track *take_work(speaker *s, uint64_t *turn, bool idle, bool *fresh, uint64_t *ms) {
+    track *t = NULL;
+    pthread_mutex_lock(&s->mu);
+    for (;;) {
+        *fresh = *turn != s->turn;
+        if (s->quit) break;
+        if (missed(s)) {
+            pthread_mutex_unlock(&s->mu);
+            revive(s);
+            pthread_mutex_lock(&s->mu);
+            if (!s->failed) continue;
+            s->lost = false;
+        }
+        if (*fresh) {
+            *turn = s->turn;
+            *ms = s->from;
+            t = s->cur;
+            if (t) { track_set(t, &t->stir, false); break; }
+            idle = true;
+        }
+        if (!idle) break;
+        if (s->queued && s->over && !s->joined && !s->crossing && !s->failed) { t = s->queued; *ms = 0; break; }
+        pthread_cond_wait(&s->cv, &s->mu);
+    }
+    if (t) track_hold(t);
+    pthread_mutex_unlock(&s->mu);
     return t;
 }
 
-static void observe(speaker *s) {
-    mpv_observe_property(s->mpv, s->gen, "time-pos", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(s->mpv, s->gen, "duration", MPV_FORMAT_DOUBLE);
-    mpv_observe_property(s->mpv, s->gen, "eof-reached", MPV_FORMAT_FLAG);
-}
-
-// mpv went on to the next track by itself.
-static void cross(speaker *s) {
-    mpv_unobserve_property(s->mpv, s->gen);
-    s->entry = s->next_entry;
-    track *t = take_next(s);
-    s->gen = t->gen;
-    replace(s, t);
-    s->next_total_ms = 0;
-    s->seek_ms = -1;
-    s->turn = SETTLED;
-    s->loaded = s->ended = s->failed = false;
-    s->crossing = true;
-    observe(s);
-}
-
-static void end(speaker *s) {
-    uint64_t total = s->crossing ? s->next_total_ms : s->total_ms;
-    int64_t left = total > s->at_ms ? (int64_t)(total - s->at_ms) : 0;
-    if (!s->ended) s->end_us = mpv_get_time_us(s->mpv) + (left < 1000 ? left : 0) * 1000;
-    s->ended = true;
-}
-
-static void crossed(speaker *s) {
-    if (!s->crossing) return;
-    s->crossing = false;
-    s->turned = true;
-    s->at_ms = 0;
-    s->total_ms = s->next_total_ms;
-}
-
-// Takes in what mpv has said, without waiting.
-static void drain(speaker *s) {
-    for (;;) {
-        mpv_event *e = mpv_wait_event(s->mpv, 0);
-        switch (e->event_id) {
-        case MPV_EVENT_NONE:
-            return;
-        case MPV_EVENT_COMMAND_REPLY: {
-            if (e->reply_userdata == SEEK_ID) {
-                if (--s->asked == 0 && e->error < 0) s->turn = SETTLED;
-                break;
-            }
-            bool ahead = s->queued && e->reply_userdata == s->queued->gen;
-            if (!ahead && e->reply_userdata != s->gen) break;
-            if (e->error < 0) {
-                if (ahead) track_free(take_next(s));
-                else s->failed = true;
-                break;
-            }
-            mpv_node *r = &((mpv_event_command *)e->data)->result;
-            if (r->format != MPV_FORMAT_NODE_MAP) break;
-            for (int i = 0; i < r->u.list->num; i++)
-                if (!strcmp(r->u.list->keys[i], "playlist_entry_id")) *(ahead ? &s->next_entry : &s->entry) = r->u.list->values[i].u.int64;
-            break;
-        }
-        case MPV_EVENT_SEEK:
-            if (s->turn == TO_SEEK && !s->asked) s->turn = TO_RESTART;
-            break;
-        case MPV_EVENT_PLAYBACK_RESTART:
-            if (s->turn == TO_RESTART) s->turn = SETTLED;
-            break;
-        case MPV_EVENT_START_FILE: {
-            int64_t entry = ((mpv_event_start_file *)e->data)->playlist_entry_id;
-            // Observed afresh for each track, so that a late value of the old one cannot pass for this one.
-            if (s->queued && entry == s->next_entry) cross(s);
-            else if (entry == s->entry) observe(s);
-            break;
-        }
-        case MPV_EVENT_FILE_LOADED:
-            if (s->entry < 0 || !s->cur) break;
-            s->loaded = true;
-            track_set(s->cur, &s->cur->loaded);
-            if (s->seek_ms >= 0) seek_now(s, s->seek_ms);
-            s->seek_ms = -1;
-            break;
-        case MPV_EVENT_PROPERTY_CHANGE: {
-            mpv_event_property *p = e->data;
-            if (e->reply_userdata != s->gen || p->format == MPV_FORMAT_NONE) break;
-            if (!strcmp(p->name, "eof-reached")) {
-                if (*(int *)p->data) end(s);
-                else s->ended = false;
-                // The next one came just as this ended, and mpv had paused there.
-                if (s->ended && s->queued) set_pause(s);
-            } else {
-                double v = *(double *)p->data;
-                uint64_t ms = v > 0 ? (uint64_t)(v * 1000 + .5) : 0;
-                if (!strcmp(p->name, "duration")) *(s->crossing ? &s->next_total_ms : &s->total_ms) = ms;
-                // It stays at 0 until the old one has sounded to its end.
-                else if (s->crossing && v <= 0) break;
-                else if (s->seek_ms < 0 && (s->turn == SETTLED || mpv_get_time_us(s->mpv) > s->until_us)) {
-                    crossed(s);
-                    s->at_ms = ms;
-                }
-            }
-            break;
-        }
-        case MPV_EVENT_END_FILE: {
-            mpv_event_end_file *f = e->data;
-            if (f->playlist_entry_id != s->entry) break;
-            crossed(s);
-            if (f->reason == MPV_END_FILE_REASON_ERROR) s->failed = true;
-            if (f->reason == MPV_END_FILE_REASON_EOF) end(s);
-            break;
-        }
-        default:
-            break;
-        }
+// Takes note of a track that is open, or that cannot be. False if there is nothing to decode.
+static bool opened(speaker *s, uint64_t turn, bool fresh, const track *t, const decoder *d) {
+    pthread_mutex_lock(&s->mu);
+    bool ours = turn == s->turn && !s->quit && t == (fresh ? s->cur : s->queued);
+    if (ours && fresh && d) s->total_ms = dec_total_ms(d);
+    if (ours && fresh && !d) s->failed = true;
+    if (ours && !fresh && d && dec_rate(d) == s->rate) {
+        s->next_total_ms = dec_total_ms(d);
+        s->mark = s->written;
+        s->joined = true;
+        s->over = false;
     }
+    if (ours && !fresh && !d) {
+        track_free(s->queued);
+        s->queued = NULL;
+    }
+    pthread_mutex_unlock(&s->mu);
+    return ours && d;
 }
 
-// ao is "" for the system's output, or an mpv output name such as "null". Returns 0 on failure.
-uint64_t bs_new(const char *ao, size_t ao_len) {
-    char name[64];
-    if (ao_len >= sizeof name) return 0;
-    memcpy(name, ao, ao_len);
-    name[ao_len] = 0;
+// A queued track with a rate of its own cannot share the ring: once the old one has sounded it begins a turn, for
+// which the output is opened again. True if it did not have to, or has begun.
+static bool parted(speaker *s, uint64_t *turn, track *t, const decoder *d) {
+    pthread_mutex_lock(&s->mu);
+    if (*turn == s->turn && s->joined) { pthread_mutex_unlock(&s->mu); return true; }
+    while (!s->quit && !s->failed && *turn == s->turn && s->queued == t && s->heard < s->written) {
+        if (!missed(s)) { pthread_cond_wait(&s->cv, &s->mu); continue; }
+        pthread_mutex_unlock(&s->mu);
+        revive(s);
+        pthread_mutex_lock(&s->mu);
+    }
+    bool ours = !s->quit && !s->failed && *turn == s->turn && s->queued == t;
+    if (ours) {
+        track_free(s->cur);
+        s->cur = t;
+        s->queued = NULL;
+        turn_to(s, 0);
+        track_set(t, &t->stir, false); // the decoder is there already
+        *turn = s->turn;
+        s->total_ms = dec_total_ms(d);
+        s->turned = true;
+    }
+    pthread_mutex_unlock(&s->mu);
+    return ours;
+}
+
+// The track is all in the ring, or cannot go on.
+static void finished(speaker *s, uint64_t turn, uint64_t gen, bool well) {
+    pthread_mutex_lock(&s->mu);
+    if (wanted(s, turn, gen)) {
+        s->over = true;
+        s->failed = !well;
+        // A place beyond the end is the end.
+        if (!s->written && s->total_ms && s->base_ms > s->total_ms) s->base_ms = s->total_ms;
+    }
+    pthread_mutex_unlock(&s->mu);
+    settle(s);
+}
+
+static void *work(void *user) {
+    speaker *s = user;
+    decoder *d = NULL;
+    uint64_t turn = 0, gen = 0;
+    bool idle = true, heard_of = false; // heard_of: the output is known to be there in this turn
+    for (;;) {
+        bool fresh;
+        uint64_t ms;
+        track *t = take_work(s, &turn, idle, &fresh, &ms);
+        pthread_mutex_lock(&s->mu);
+        bool quit = s->quit;
+        pthread_mutex_unlock(&s->mu);
+        if (quit) { if (t) track_drop(t); break; }
+        if (t) {
+            gen = t->gen;
+            if (fresh) heard_of = false;
+            dec_place(&d, t, ms);
+            idle = !opened(s, turn, fresh, t, d);
+            if (!idle && !fresh) {
+                uint64_t was = turn;
+                idle = !parted(s, &turn, t, d);
+                if (turn != was) heard_of = false;
+            }
+            track_drop(t);
+            if (idle) continue;
+        }
+        int rate = 0, more = dec_next(d, &rate);
+        if (more > 0 && !heard_of) {
+            heard_of = output(s, rate);
+            if (!heard_of) { finished(s, turn, gen, false); idle = true; continue; }
+        }
+        const float *pcm = NULL;
+        int n = more >= 0 && heard_of ? dec_pcm(d, s->rate, &pcm) : 0;
+        if (n > 0 && !put(s, turn, gen, pcm, (size_t)n)) { idle = true; continue; }
+        if (more <= 0) { finished(s, turn, gen, more == 0); idle = true; }
+    }
+    dec_close(d);
+    return NULL;
+}
+
+// --- What Blood calls
+
+// name is "" for the system's output, or "null". Returns 0 on failure.
+uint64_t bs_new(const char *name, size_t n) {
     speaker *s = calloc(1, sizeof *s);
     if (!s) return 0;
+    av_log_set_level(AV_LOG_QUIET);
+    s->silent = n == 4 && !memcmp(name, "null", 4);
+    s->nowhere = n && !s->silent;
+    s->resting = true;
+    s->volume = s->gain = 1;
+    pthread_mutex_init(&s->out_mu, NULL);
     pthread_mutex_init(&s->mu, NULL);
-    s->entry = s->next_entry = s->seek_ms = -1;
-    s->mpv = mpv_create();
-    if (!s->mpv) goto no;
-    static const char *const options[][2] = {
-        { "config", "no" }, { "terminal", "no" }, { "load-scripts", "no" }, { "ytdl", "no" }, { "osc", "no" },
-        { "input-default-bindings", "no" }, { "vo", "null" }, { "vid", "no" }, { "audio-display", "no" },
-        { "load-stats-overlay", "no" }, { "load-console", "no" }, { "load-commands", "no" }, { "load-select", "no" },
-        { "load-positioning", "no" }, { "load-context-menu", "no" }, { "load-auto-profiles", "no" }, { "idle", "yes" }, { "keep-open", "yes" }, { "demuxer", "lavf" }, { "audio-client-name", "Bleedzer" },
-    };
-    for (size_t i = 0; i < sizeof options / sizeof *options; i++)
-        mpv_set_option_string(s->mpv, options[i][0], options[i][1]);
-    if (name[0] && mpv_set_option_string(s->mpv, "ao", name) < 0) goto no;
-    if (mpv_initialize(s->mpv) < 0) goto no;
-    if (mpv_stream_cb_add_ro(s->mpv, "bleedzer", s, cb_open) < 0) goto no;
+    pthread_cond_init(&s->cv, NULL);
+    if (pthread_create(&s->worker, NULL, work, s)) {
+        pthread_cond_destroy(&s->cv);
+        pthread_mutex_destroy(&s->mu);
+        pthread_mutex_destroy(&s->out_mu);
+        free(s);
+        return 0;
+    }
     pthread_mutex_lock(&all_mu);
-    s->id = ++ids;
+    uint64_t id = s->id = ++ids;
     s->next = all;
     all = s;
-    uint64_t id = s->id;
     pthread_mutex_unlock(&all_mu);
     return id;
-no:
-    if (s->mpv) mpv_terminate_destroy(s->mpv);
-    pthread_mutex_destroy(&s->mu);
-    free(s);
-    return 0;
 }
 
 // The link that points at the speaker of this handle; call with all_mu held.
@@ -366,86 +451,72 @@ static speaker *of(uint64_t h) {
     return s;
 }
 
-static track *track_new(uint64_t size) {
-    track *t = calloc(1, sizeof *t);
-    if (!t) return NULL;
-    pthread_mutex_init(&t->mu, NULL);
-    pthread_cond_init(&t->cv, NULL);
-    t->refs = 1;
-    t->size = size <= LIMIT ? size : 0;
+static track *numbered(speaker *s, track *t) {
+    pthread_mutex_lock(&s->mu);
+    s->made++;
+    if (t) t->gen = s->made;
+    pthread_mutex_unlock(&s->mu);
     return t;
-}
-
-static void load(speaker *s, const track *t, const char *how) {
-    char uri[40];
-    snprintf(uri, sizeof uri, "bleedzer://%llu", (unsigned long long)t->gen);
-    command(s, t->gen, (const char *[]){ "loadfile", uri, how, NULL });
-}
-
-// Drops what there is and starts t.
-static void start(speaker *s, track *t) {
-    if (s->gen) mpv_unobserve_property(s->mpv, s->gen);
-    track_free(take_next(s));
-    s->gen = ++s->made;
-    s->at_ms = s->total_ms = 0;
-    s->entry = s->seek_ms = -1;
-    s->turn = SETTLED;
-    s->loaded = s->ended = s->crossing = s->turned = false;
-    s->failed = !t;
-    if (t) t->gen = s->gen;
-    replace(s, t);
-    if (!t) return;
-    set_pause(s);
-    load(s, t, "replace");
 }
 
 void bs_begin(uint64_t h, uint64_t size) {
     speaker *s = of(h);
-    drain(s);
-    start(s, track_new(size));
+    begin(s, numbered(s, track_new(size)), true, 0);
 }
 
+// Too late once the output has begun with it.
 void bs_unappend(uint64_t h) {
     speaker *s = of(h);
-    drain(s);
-    if (!s->queued) return;
-    track_free(take_next(s));
-    command(s, 0, (const char *[]){ "playlist-clear", NULL });
+    pthread_mutex_lock(&s->mu);
+    track_free(s->queued);
+    s->queued = NULL;
+    if (s->joined) {
+        s->written = s->mark;
+        s->joined = false;
+        s->over = true;
+    }
+    pthread_cond_broadcast(&s->cv);
+    pthread_mutex_unlock(&s->mu);
 }
 
 // A whole track, to sound right after the current one. It takes the place of another that waits.
 void bs_append(uint64_t h, const uint8_t *bytes, size_t n) {
     speaker *s = of(h);
     bs_unappend(h);
-    if (!n || n > LIMIT) return;
-    track *t = track_new(n);
+    track *t = n ? track_new(n) : NULL;
     if (!t) return;
-    t->buf = malloc(n);
-    if (!t->buf) { track_free(t); return; }
-    memcpy(t->buf, bytes, n);
-    t->len = t->cap = n;
+    if (!track_push(t, bytes, n)) { track_free(t); return; }
     t->done = true;
-    t->gen = ++s->made;
+    numbered(s, t);
     pthread_mutex_lock(&s->mu);
     s->queued = t;
+    pthread_cond_broadcast(&s->cv);
     pthread_mutex_unlock(&s->mu);
-    load(s, t, "append");
 }
 
 // Goes to the next track now, unless it is there already.
 void bs_turn(uint64_t h) {
     speaker *s = of(h);
-    drain(s);
-    if (s->queued) {
-        start(s, take_next(s));
-        return;
+    pthread_mutex_lock(&s->mu);
+    track *t = s->queued;
+    s->queued = NULL;
+    if (!t && s->crossing) {
+        s->heard = s->mark;
+        listen(s, av_gettime_relative());
     }
-    crossed(s);
     s->turned = false;
+    pthread_mutex_unlock(&s->mu);
+    if (t) begin(s, t, true, 0);
 }
 
 // The number of the current track, for a feed.
-uint64_t bs_track(uint64_t h) { return of(h)->gen; }
+uint64_t bs_track(uint64_t h) {
+    speaker *s = of(h);
+    pthread_mutex_lock(&s->mu);
+    uint64_t gen = s->cur ? s->cur->gen : 0;
+    pthread_mutex_unlock(&s->mu);
+    return gen;
+}
 
 // push and finish may come from any thread. The track is held only if it is still the current one.
 static track *hold(uint64_t h, uint64_t gen) {
@@ -454,12 +525,7 @@ static track *hold(uint64_t h, uint64_t gen) {
     speaker *s = *find(h);
     if (s) {
         pthread_mutex_lock(&s->mu);
-        if (s->cur && s->cur->gen == gen) {
-            t = s->cur;
-            pthread_mutex_lock(&t->mu);
-            t->refs++;
-            pthread_mutex_unlock(&t->mu);
-        }
+        if (s->cur && s->cur->gen == gen) t = track_hold(s->cur);
         pthread_mutex_unlock(&s->mu);
     }
     pthread_mutex_unlock(&all_mu);
@@ -470,32 +536,7 @@ static track *hold(uint64_t h, uint64_t gen) {
 bool bs_push(uint64_t h, uint64_t gen, const uint8_t *bytes, size_t n) {
     track *t = hold(h, gen);
     if (!t) return false;
-    bool ok = false;
-    pthread_mutex_lock(&t->mu);
-    if (!t->size && t->len > KEEP && t->read > t->base + KEEP - KEEP / 4) {
-        size_t old = (size_t)(t->read - t->base - KEEP / 2);
-        if (old > t->len) old = t->len;
-        memmove(t->buf, t->buf + old, t->len - old);
-        t->base += old;
-        t->len -= old;
-    }
-    if (!t->done && !t->dead && n <= LIMIT - t->len) {
-        if (t->len + n > t->cap) {
-            size_t cap = t->cap ? t->cap : t->size ? (size_t)t->size : 1 << 20;
-            while (cap < t->len + n) cap *= 2;
-            uint8_t *more = realloc(t->buf, cap);
-            if (more) { t->buf = more; t->cap = cap; }
-        }
-        if (t->len + n <= t->cap) {
-            if (n) memcpy(t->buf + t->len, bytes, n);
-            t->len += n;
-            ok = true;
-            pthread_cond_broadcast(&t->cv);
-        } else {
-            t->done = true;
-        }
-    }
-    pthread_mutex_unlock(&t->mu);
+    bool ok = track_push(t, bytes, n);
     track_drop(t);
     return ok;
 }
@@ -503,42 +544,52 @@ bool bs_push(uint64_t h, uint64_t gen, const uint8_t *bytes, size_t n) {
 void bs_finish(uint64_t h, uint64_t gen) {
     track *t = hold(h, gen);
     if (!t) return;
-    track_set(t, &t->done);
+    track_set(t, &t->done, true);
     track_drop(t);
 }
 
 void bs_pause(uint64_t h, int32_t on) {
     speaker *s = of(h);
+    pthread_mutex_lock(&s->mu);
     s->paused = on != 0;
-    set_pause(s);
+    pthread_cond_broadcast(&s->cv);
+    pthread_mutex_unlock(&s->mu);
+    settle(s);
 }
 
 void bs_seek(uint64_t h, uint64_t ms) {
     speaker *s = of(h);
-    drain(s);
-    if (ms > INT64_MAX) ms = INT64_MAX;
-    s->at_ms = ms;
-    s->ended = false;
-    if (s->loaded) seek_now(s, (int64_t)ms);
-    else s->seek_ms = (int64_t)ms;
+    pthread_mutex_lock(&s->mu);
+    // The new one has begun: the place is in that.
+    if (s->crossing) {
+        s->heard = s->mark;
+        listen(s, av_gettime_relative());
+    }
+    bool can = s->cur && !s->failed;
+    pthread_mutex_unlock(&s->mu);
+    if (can) begin(s, NULL, false, least(ms, INT32_MAX));
 }
 
 void bs_volume(uint64_t h, float v) {
-    // mpv cubes its volume into the gain; the cube root makes ours the gain itself.
-    double percent = v > 0 ? 100 * cbrt(v < 1 ? v : 1) : 0;
-    mpv_set_property_async(of(h)->mpv, 0, "volume", MPV_FORMAT_DOUBLE, &percent);
+    speaker *s = of(h);
+    pthread_mutex_lock(&s->mu);
+    s->volume = v > 0 ? (v < 1 ? v : 1) : 0;
+    if (s->resting && !s->taken) s->gain = s->volume;
+    pthread_mutex_unlock(&s->mu);
 }
 
 // flags: 1 ended, 2 failed, 4 went on to the appended track, told once.
 void bs_state(uint64_t h, uint64_t *at_ms, uint64_t *total_ms, uint32_t *flags) {
     speaker *s = of(h);
-    drain(s);
-    *at_ms = s->at_ms;
+    pthread_mutex_lock(&s->mu);
+    listen(s, av_gettime_relative());
+    *at_ms = s->base_ms + (s->rate ? (s->heard - s->zero) * 1000 / (uint64_t)s->rate : 0);
     *total_ms = s->total_ms;
-    // With another behind it, the end is not one: mpv goes on.
-    bool ended = s->ended && !s->queued && !s->crossing && mpv_get_time_us(s->mpv) >= s->end_us;
+    // With another behind it, the end is not one.
+    bool ended = s->over && !s->failed && !s->queued && !s->crossing && s->heard == s->written;
     *flags = (ended ? 1u : 0u) | (s->failed ? 2u : 0u) | (s->turned ? 4u : 0u);
     s->turned = false;
+    pthread_mutex_unlock(&s->mu);
 }
 
 void bs_close(uint64_t h) {
@@ -548,9 +599,17 @@ void bs_close(uint64_t h) {
     if (s) *p = s->next;
     pthread_mutex_unlock(&all_mu);
     if (!s) return;
-    track_free(take_next(s));
-    replace(s, NULL); // first, so that no read keeps mpv from ending
-    mpv_terminate_destroy(s->mpv);
+    pthread_mutex_lock(&s->mu);
+    s->quit = true;
+    if (s->cur) track_set(s->cur, &s->cur->dead, true);
+    pthread_cond_broadcast(&s->cv);
+    pthread_mutex_unlock(&s->mu);
+    pthread_join(s->worker, NULL);
+    if (s->out) s->out->close(s->out);
+    track_free(s->cur);
+    track_free(s->queued);
+    pthread_cond_destroy(&s->cv);
     pthread_mutex_destroy(&s->mu);
+    pthread_mutex_destroy(&s->out_mu);
     free(s);
 }
