@@ -1,4 +1,4 @@
-/// The Linux desktop: media keys, notifications, the keyring, deezer:// links.
+/// The desktop: media keys, notifications, the keyring, deezer:// links.
 Package {
     name: "desk"
     ffi: Ffi {
@@ -6,7 +6,17 @@ Package {
         linux: Link {
             c_sources: ["desk.c", "media.c", "tray.c"]
             c_flags: ["-std=c17", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra"]
-            libs: ["systemd"]
+        }
+        macos: Link {
+            c_sources: ["desk.c", "desk_mac.m"]
+            c_flags: ["-std=c17", "-fobjc-arc", "-O2", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Foundation", "MediaPlayer", "Security", "UserNotifications"]
+        }
+        windows: Link {
+            c_sources: ["desk_win.c", "media_win.c", "tray_win.c"]
+            c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"]
+            libs: ["user32", "gdi32", "shell32", "shlwapi", "advapi32", "ole32", "runtimeobject"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] // or a console opens behind the window
         }
     }
     deps: [Dep { name: "model" }]

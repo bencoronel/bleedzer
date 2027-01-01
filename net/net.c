@@ -1,12 +1,28 @@
 // HTTPS for the net package: one pull-style transfer on libcurl's multi interface.
+#ifndef __APPLE__ // there it hides more than it shows
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <curl/curl.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+typedef SRWLOCK pthread_mutex_t;
+#define PTHREAD_MUTEX_INITIALIZER SRWLOCK_INIT
+#define pthread_mutex_lock AcquireSRWLockExclusive
+#define pthread_mutex_unlock ReleaseSRWLockExclusive
+#define strncasecmp _strnicmp
+static char *strndup(const char *s, size_t n) {
+    char *to = malloc(n + 1);
+    if (to) memcpy(to, s, n), to[n] = 0;
+    return to;
+}
+#else
+#include <pthread.h>
 #include <strings.h>
 #include <time.h>
+#endif
 
 #define IDLE_MS 30000
 #define WAIT_MS 200
@@ -29,8 +45,11 @@ static struct { CURL *easy; CURLM *multi; } spare[SPARES];
 static int spares;
 static pthread_mutex_t spare_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static pthread_once_t once = PTHREAD_ONCE_INIT;
-static void start(void) { curl_global_init(CURL_GLOBAL_DEFAULT); }
+// With spare_lock held.
+static void start(void) {
+    static int done;
+    if (!done) done = 1, curl_global_init(CURL_GLOBAL_DEFAULT);
+}
 
 static int put(Buf *b, const void *data, size_t n) {
     if (b->len + n > b->cap) {
@@ -61,17 +80,21 @@ static size_t on_header(char *data, size_t size, size_t n, void *to) {
     return len;
 }
 
-static long now_ms(void) {
+static long long now_ms(void) {
+#ifdef _WIN32
+    return (long long)GetTickCount64();
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+#endif
 }
 
 // Moves the transfer on, waiting at most WAIT_MS when nothing is ready.
 static void step(Transfer *t) {
     size_t had = t->body.len;
     int had_answer = t->answered, running = 0, left = 0;
-    long before = now_ms();
+    long long before = now_ms();
     CURLMcode code = curl_multi_perform(t->multi, &running);
     if (code == CURLM_OK && running && t->body.len == had && t->answered == had_answer) {
         code = curl_multi_poll(t->multi, NULL, 0, WAIT_MS, NULL);
@@ -85,7 +108,7 @@ static void step(Transfer *t) {
     if (code != CURLM_OK) t->done = 1, t->why = curl_multi_strerror(code);
     // Counts only time spent waiting here, so a paused player is not a stalled server.
     if (t->body.len != had || t->answered != had_answer) t->idle_ms = 0;
-    else t->idle_ms += now_ms() - before;
+    else t->idle_ms += (long)(now_ms() - before);
     if (!t->done && t->idle_ms > IDLE_MS) t->done = 1, t->why = "the server stopped answering";
 }
 
@@ -93,10 +116,10 @@ static void step(Transfer *t) {
 uint64_t bn_open(const char *method, size_t method_len, const char *url, size_t url_len,
                  const char *headers, size_t headers_len, const void *body, size_t body_len,
                  uint64_t total_ms) {
-    pthread_once(&once, start);
     Transfer *t = calloc(1, sizeof *t);
     if (!t) abort();
     pthread_mutex_lock(&spare_lock);
+    start();
     if (spares) {
         spares--;
         t->easy = spare[spares].easy;

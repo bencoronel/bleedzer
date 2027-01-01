@@ -1,24 +1,20 @@
 // The tray icon (StatusNotifierItem) and its menu (com.canonical.dbusmenu) for the desk package, on sd-bus.
+#include "bus.h"
+#include "icon.h"
+#include "orders.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <systemd/sd-bus.h>
 
 #define ITEM "/StatusNotifierItem"
 #define MENU "/MenuBar"
 #define WATCHER "org.kde.StatusNotifierWatcher"
-#define SIDE 32
 #define QUEUE 16
 
-// In media.c.
-sd_bus *bd_connect(const uint8_t *address, size_t n);
-
-// The orders; the menu's items carry the same numbers.
-enum { WINDOW = 1, TOGGLE, NEXT, PREVIOUS, QUIT, LINE_A, LINE_B, LOVE, MUTE, LOUDER, QUIETER }; // the last two are the wheel, not in the menu
-static const int order_of[] = { WINDOW, LINE_A, TOGGLE, NEXT, PREVIOUS, LOVE, MUTE, LINE_B, QUIT };
+static const int order_of[] = TRAY_MENU;
 
 typedef struct {
     sd_bus *bus;
@@ -35,42 +31,9 @@ static void push(tray *t, int order) {
     if (t->count < QUEUE) t->queue[(t->head + t->count++) % QUEUE] = order;
 }
 
-// Whether (x, y) is within `near` of the line from (ax, ay) to (bx, by).
-static bool by_line(float x, float y, float ax, float ay, float bx, float by, float near) {
-    float dx = bx - ax, dy = by - ay, at = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
-    at = at < 0 ? 0 : at > 1 ? 1 : at;
-    x -= ax + at * dx, y -= ay + at * dy;
-    return x * x + y * y < near * near;
-}
-
-// The arm of the record player, from the middle of the record, `more` thicker.
-static bool on_arm(float x, float y, float more) {
-    return by_line(x, y, 10.7f, -12.9f, 9.7f, -2, 1.3f + more) || by_line(x, y, 9.7f, -2, 4.7f, 3.2f, 1.3f + more)
-        || by_line(x, y, 10.7f, -12.9f, 10.7f, -12.8f, 2.6f + more);
-}
-
-// The drop of assets/icons/bleedzer-small.svg without its background, as ARGB in network order. The record is see-through but for
-// its label, and there is a gap around the arm.
 static int pixmap(sd_bus_message *r) {
-    uint8_t px[SIDE * SIDE * 4] = { 0 };
-    for (int y = 0; y < SIDE; y++)
-        for (int x = 0; x < SIDE; x++) {
-            int red = 0, arm = 0;
-            for (int s = 0; s < 16; s++) {
-                float fx = (float)x + ((float)(s % 4) + .5f) / 4 - SIDE / 2.f, fy = (float)y + ((float)(s / 4) + .5f) / 4 - 20.4f;
-                float r = fx * fx + fy * fy, up = 1 + fy / 19.4f; // from 0 at the tip to 1 at the middle of the disc
-                float half = 10.6f * up * (3 - up * up) / 2;
-                bool in = fy > 0 ? r < 10.6f * 10.6f : up > 0 && (fx < 0 ? -fx : fx) < half;
-                bool drop = in && (r < 3 * 3 || r > 8 * 8);
-                if (on_arm(fx, fy, 0)) arm++;
-                else red += drop && !on_arm(fx, fy, 1);
-            }
-            uint8_t *p = px + (y * SIDE + x) * 4;
-            int hit = red + arm;
-            if (!hit) continue;
-            p[0] = (uint8_t)(hit * 255 / 16), p[1] = 255;
-            p[2] = (uint8_t)((red * 61 + arm * 244) / hit), p[3] = (uint8_t)((red * 61 + arm * 236) / hit);
-        }
+    uint8_t px[SIDE * SIDE * 4];
+    icon_draw(px);
     int e = sd_bus_message_open_container(r, 'a', "(iiay)");
     if (e >= 0) e = sd_bus_message_open_container(r, 'r', "iiay");
     if (e >= 0) e = sd_bus_message_append(r, "ii", SIDE, SIDE);
@@ -122,12 +85,12 @@ static int item_call(sd_bus_message *msg, void *u, sd_bus_error *e) {
             int step = t->notch > 0 ? t->notch : NOTCH;
             if ((turn < 0) != (t->wheel < 0)) t->wheel = 0;
             t->wheel += turn > step * QUEUE ? step * QUEUE : turn < -step * QUEUE ? -step * QUEUE : turn;
-            for (; t->wheel >= step; t->wheel -= step) push(t, LOUDER);
-            for (; t->wheel <= -step; t->wheel += step) push(t, QUIETER);
+            for (; t->wheel >= step; t->wheel -= step) push(t, TRAY_LOUDER);
+            for (; t->wheel <= -step; t->wheel += step) push(t, TRAY_QUIETER);
         }
     }
-    else if (!strcmp(name, "Activate")) push(t, WINDOW);
-    else if (!strcmp(name, "SecondaryActivate")) push(t, TOGGLE);
+    else if (!strcmp(name, "Activate")) push(t, TRAY_WINDOW);
+    else if (!strcmp(name, "SecondaryActivate")) push(t, TRAY_TOGGLE);
     return sd_bus_reply_method_return(msg, "");
 }
 
@@ -141,12 +104,12 @@ static const char *line(const tray *t, int k, char out[static 128]) {
 
 static const char *label(const tray *t, int id, char out[static 128]) {
     switch (id) {
-    case WINDOW: return line(t, t->shown ? 0 : 1, out);
-    case TOGGLE: return line(t, t->on ? 2 : 3, out);
-    case NEXT: return line(t, 4, out);
-    case PREVIOUS: return line(t, 5, out);
-    case QUIT: return line(t, 6, out);
-    case LOVE: case MUTE: return line(t, 7 + id - LOVE, out);
+    case TRAY_WINDOW: return line(t, t->shown ? 0 : 1, out);
+    case TRAY_TOGGLE: return line(t, t->on ? 2 : 3, out);
+    case TRAY_NEXT: return line(t, 4, out);
+    case TRAY_PREVIOUS: return line(t, 5, out);
+    case TRAY_QUIT: return line(t, 6, out);
+    case TRAY_LOVE: case TRAY_MUTE: return line(t, 7 + id - TRAY_LOVE, out);
     default: return NULL;
     }
 }
@@ -191,7 +154,7 @@ static int menu_call(sd_bus_message *msg, void *u, sd_bus_error *e) {
     if (!strcmp(name, "GetLayout")) {
         char text[128];
         if (x >= 0) x = sd_bus_message_read(msg, "i", &id);
-        if (x >= 0 && id != 0 && !label(t, id, text) && (id < LINE_A || id > LINE_B)) {
+        if (x >= 0 && id != 0 && !label(t, id, text) && (id < TRAY_LINE_A || id > TRAY_LINE_B)) {
             sd_bus_message_unref(r);
             return sd_bus_error_set(e, SD_BUS_ERROR_INVALID_ARGS, "no such item");
         }
@@ -207,7 +170,7 @@ static int menu_call(sd_bus_message *msg, void *u, sd_bus_error *e) {
         if (x >= 0) x = sd_bus_message_open_container(r, 'a', "(ia{sv})");
         for (size_t i = 0; x >= 0 && i < n; i++) {
             int one = all ? order_of[i] : ids[i];
-            if (one < 0 || one > MUTE) continue;
+            if (one < 0 || one > TRAY_MUTE) continue;
             x = sd_bus_message_open_container(r, 'r', "ia{sv}");
             if (x >= 0) x = sd_bus_message_append(r, "i", one);
             if (x >= 0) x = props(t, r, one);
@@ -272,7 +235,7 @@ static int watcher_moved(sd_bus_message *r, void *u, sd_bus_error *e) {
 
 void bd_tray_close(uint64_t h) {
     tray *t = (tray *)(uintptr_t)h;
-    sd_bus_flush_close_unref(t->bus);
+    if (t->bus) sd_bus_flush_close_unref(t->bus);
     free(t->title);
     free(t->words);
     free(t);

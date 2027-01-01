@@ -30,7 +30,8 @@ priv fn media_at(address: str) -> Media needs { Dbus } fails { Failed } {
 
 priv fn flag(on: bool) -> i32 { if on { 1 } else { 0 } }
 
-pub fn Media.show(m: Media, playing: model.Playing) needs { Dbus } {
+/// `url` is the page of the song, or "".
+pub fn Media.show(m: Media, playing: model.Playing, url: str) needs { Dbus } {
     let repeat: i32 = match playing.repeat {
         .Off => 0,
         .All => 1,
@@ -41,7 +42,6 @@ pub fn Media.show(m: Media, playing: model.Playing) needs { Dbus } {
     let album = ""
     let artists = ""
     let art = ""
-    let url = ""
     let total = playing.total_ms
     if playing.track is .Some(t) {
         id = t.id.clone()
@@ -49,8 +49,6 @@ pub fn Media.show(m: Media, playing: model.Playing) needs { Dbus } {
         album = t.album.clone()
         artists = std.text.join([a.name.clone() for a in t.artists], "\n")
         art = t.cover.clone()
-        // A negative id is a song the person uploaded: it has no page.
-        if !t.id.starts_with("-") && t.stream.is_empty() { url = "https://www.deezer.com/track/${t.id}" }
         if total == 0 { total = t.ms }
     }
     Dbus.show(
@@ -60,21 +58,25 @@ pub fn Media.show(m: Media, playing: model.Playing) needs { Dbus } {
     )
 }
 
-/// What the desktop asked for, if anything. It serves the bus too, and never waits.
-pub fn Media.next(m: Media) -> Option<model.ToPlayer> needs { Dbus } {
+/// What the desktop asks of the player.
+@derive(Copy, Eq, Show)
+pub enum MediaOrder { Next, Previous, Toggle, Resume, Pause, Seek { ms: u64 }, Volume(f32), Shuffle(bool), Repeat(model.Repeat), Raise }
+
+/// What it asked for, if anything. It serves the bus too, and never waits.
+pub fn Media.next(m: Media) -> Option<MediaOrder> needs { Dbus } {
     let num: u64 = 0
     let level: f32 = 0.0
     match Dbus.next(m.h, mut num, mut level) {
-        1 => .Some(model.ToPlayer.Next),
-        2 => .Some(model.ToPlayer.Previous),
-        3 => .Some(model.ToPlayer.Toggle),
-        4 => .Some(model.ToPlayer.Resume),
-        5 => .Some(model.ToPlayer.Pause),
-        6 => .Some(model.ToPlayer.Seek { ms: num }),
-        7 => .Some(model.ToPlayer.Volume(level)),
-        8 => .Some(model.ToPlayer.Shuffle(num != 0)),
-        9 => .Some(model.ToPlayer.Repeat(if num == 1 { model.Repeat.All } else if num == 2 { model.Repeat.One } else { model.Repeat.Off })),
-        10 => .Some(model.ToPlayer.Raise),
+        1 => .Some(MediaOrder.Next),
+        2 => .Some(MediaOrder.Previous),
+        3 => .Some(MediaOrder.Toggle),
+        4 => .Some(MediaOrder.Resume),
+        5 => .Some(MediaOrder.Pause),
+        6 => .Some(MediaOrder.Seek { ms: num }),
+        7 => .Some(MediaOrder.Volume(level)),
+        8 => .Some(MediaOrder.Shuffle(num != 0)),
+        9 => .Some(MediaOrder.Repeat(if num == 1 { model.Repeat.All } else if num == 2 { model.Repeat.One } else { model.Repeat.Off })),
+        10 => .Some(MediaOrder.Raise),
         _ => .None,
     }
 }
@@ -89,7 +91,7 @@ pub fn notify(title: str, text: str, art: str) needs { Dbus } { notify_on("", (t
 
 /// `words` are the title and what goes under it.
 priv fn notify_on(address: str, words: (str, str), art: str) needs { Dbus } {
-    // Servers read the body as markup.
-    let body = words.1.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    // On Linux the servers read the body as markup.
+    let body = if std.os.linux() { words.1.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") } else { words.1.clone() }
     Dbus.notify(std.bytes.of_str(address), std.bytes.of_str(words.0), std.bytes.of_str(body), std.bytes.of_str(art))
 }

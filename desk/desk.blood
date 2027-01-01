@@ -1,4 +1,4 @@
-/// The Linux desktop.
+/// The desktop: what each system does its own way. The C of each one has the same functions.
 namespace desk
 
 /// A bell that any thread rings and the window's loop listens to with `Shell.fd`.
@@ -20,17 +20,33 @@ pub shareable extern service System {
     pub fn lean() = "bd_lean"
     /// Gets the window a title bar on GNOME. To call once, like `lean`.
     pub fn framed() = "bd_framed"
+    priv fn errors(path: [u8]) = "bd_errors_to"
     priv fn spawn(program: [u8], arg: [u8]) -> i32 = "bd_spawn"
     priv fn open(path: [u8], message: [u8], mut lock: i32) -> i32 = "bd_single_open"
     priv fn next(listener: i32, mut out: [u8]) -> i64 = "bd_single_next"
     priv fn close(listener: i32, lock: i32, path: [u8]) = "bd_single_close"
+    // What on Linux other programs do.
+    priv fn key_load(app: [u8], mut out: [u8]) -> i64 = "bd_key_load"
+    priv fn key_save(app: [u8], secret: [u8]) -> i32 = "bd_key_save"
+    priv fn key_forget(app: [u8]) -> i32 = "bd_key_forget"
+    priv fn link_take() -> i32 = "bd_link_take"
+    priv fn link_back() -> i32 = "bd_link_back"
 }
+
+/// What the program says when it breaks goes to this file from now on, emptied, unless there is a terminal to read it on.
+// shortcut: it has no limit of its own while the program runs; for when something in it talks all the time, which nothing does.
+pub fn System.errors_to(path: str) needs { System } { if !path.is_empty() { System.errors(std.bytes.of_str(path)) } }
 
 @derive(Show)
 pub struct Failed { pub why: str }
 
+/// Starts `program`, one of ours and by its whole path, which goes on when this one ends.
+pub fn start(program: str, arg: str) needs { System } fails { Failed } {
+    if System.spawn(std.bytes.of_str(program), std.bytes.of_str(arg)) != 0 { fail Failed { why: "could not start $program" } }
+}
+
 /// Opens an https address in the web browser. Nothing else, so that no other app can be asked for.
-pub fn browse(url: str) needs { System } fails { Failed } { browse_with("xdg-open", url)? }
+pub fn browse(url: str) needs { System } fails { Failed } { browse_with(if std.os.macos() { "open" } else { "xdg-open" }, url)? }
 
 priv fn browse_with(program: str, url: str) needs { System } fails { Failed } {
     let bytes = std.bytes.of_str(url)
@@ -41,12 +57,13 @@ priv fn browse_with(program: str, url: str) needs { System } fails { Failed } {
     if System.spawn(std.bytes.of_str(program), bytes) != 0 { fail Failed { why: "could not open the browser" } }
 }
 
-/// The one instance that runs. It hears the others on a socket in `$XDG_RUNTIME_DIR`.
+/// The one instance that runs. It hears the others on a socket in a folder of the person's, and on Windows on a pipe.
 pub linear struct Single { priv listener: i32, priv lock: i32, priv path: str }
 
 /// `.None` when another instance runs already: it has been given `arg`, and this one should exit.
 pub fn Single.open(arg: str) -> Option<Single> needs { System, std.sys.Env } fails { Failed } {
-    let .Some(dir) = std.sys.Env.var("XDG_RUNTIME_DIR") else { fail Failed { why: "XDG_RUNTIME_DIR is missing" } }
+    if std.os.windows() { return single_at("bleedzer-${std.sys.Env.var("USERNAME") ?? ""}", arg)? }
+    let .Some(dir) = std.sys.Env.var(if std.os.macos() { "TMPDIR" } else { "XDG_RUNTIME_DIR" }) else { fail Failed { why: "XDG_RUNTIME_DIR is missing" } }
     single_at("$dir/bleedzer.sock", arg)?
 }
 
@@ -74,19 +91,34 @@ pub fn Single.close(move s: Single) needs { System } {
     System.close(listener, lock, std.bytes.of_str(path))
 }
 
-/// The `arl` in the person's keyring, through `secret-tool`.
+/// The `arl` in the person's keyring: through `secret-tool` on Linux, and by the system's own elsewhere.
 @derive(Copy)
 pub struct Keyring {}
 
 priv const APP: str = "bleedzer"
 
 /// `.None` when there is none, or the keyring is missing or stays locked.
-pub fn Keyring.load() -> Option<str> needs { std.sys.Process } { lookup(["secret-tool"], APP) }
+pub fn Keyring.load() -> Option<str> needs { System, std.sys.Process } { if std.os.linux() { lookup(["secret-tool"], APP) } else { system_load(APP) } }
 
 /// The secret goes through stdin, never in the arguments.
-pub fn Keyring.save(secret: str) needs { std.sys.Process } fails { Failed } { store(["secret-tool"], APP, secret)? }
+pub fn Keyring.save(secret: str) needs { System, std.sys.Process } fails { Failed } { if std.os.linux() { store(["secret-tool"], APP, secret)? } else { system_save(APP, secret)? } }
 
-pub fn Keyring.forget() needs { std.sys.Process } fails { Failed } { clear(["secret-tool"], APP)? }
+pub fn Keyring.forget() needs { System, std.sys.Process } fails { Failed } { if std.os.linux() { clear(["secret-tool"], APP)? } else { system_forget(APP)? } }
+
+priv fn system_load(app: str) -> Option<str> needs { System } {
+    let buffer = Vec.filled(4096, 0u8)
+    let n = System.key_load(std.bytes.of_str(app), mut buffer.items.slice_mut(0, 4096))
+    if n <= 0 { return .None }
+    (try std.text.from_utf8_slice(buffer[0..n.to_u64()])).ok()
+}
+
+priv fn system_save(app: str, secret: str) needs { System } fails { Failed } {
+    if System.key_save(std.bytes.of_str(app), std.bytes.of_str(secret)) != 0 { fail Failed { why: "could not save to the keyring" } }
+}
+
+priv fn system_forget(app: str) needs { System } fails { Failed } {
+    if System.key_forget(std.bytes.of_str(app)) != 0 { fail Failed { why: "could not delete from the keyring" } }
+}
 
 /// `tool` is the program and what comes before the verb; tests put a stand-in there.
 priv fn secret_command(tool: [str], verb: [str], app: str) -> std.sys.Command {

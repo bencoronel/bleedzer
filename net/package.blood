@@ -1,12 +1,23 @@
 /// HTTPS through libcurl.
 Package {
     name: "net"
+    caps: []
     ffi: Ffi {
         symbols: ["bn_*"]
         linux: Link {
             c_sources: ["net.c"]
             c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"]
             libs: ["curl"]
+        }
+        macos: Link {
+            c_sources: ["net.c"]
+            c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra"]
+            libs: ["curl"]
+        }
+        windows: Link {
+            c_sources: ["net.c"]
+            c_flags: ["-std=c17", "-O2", "-Wall", "-Wextra", "-DCURL_STATICLIB"]
+            libs: ["libcurl", "ws2_32", "crypt32", "bcrypt", "secur32", "advapi32", "iphlpapi"]
         }
     }
 }

@@ -1,19 +1,19 @@
 // MPRIS2 and notifications for the desk package, on sd-bus.
+#include "bus.h"
+#include "orders.h"
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <systemd/sd-bus.h>
 #include <time.h>
 
 #define PATH "/org/mpris/MediaPlayer2"
 #define ROOT "org.mpris.MediaPlayer2"
 #define PLAYER "org.mpris.MediaPlayer2.Player"
 #define QUEUE 32
-
-enum { NEXT = 1, PREVIOUS, TOGGLE, RESUME, PAUSE, SEEK, VOLUME, SHUFFLE, REPEAT, RAISE };
 
 typedef struct { int kind; uint64_t num; float level; } order;
 
@@ -104,17 +104,17 @@ static int set_player(sd_bus *b, const char *p, const char *i, const char *name,
         const char *s;
         if ((r = sd_bus_message_read(v, "s", &s)) < 0) return r;
         for (int k = 0; k < 3; k++)
-            if (!strcmp(s, loop_name(k))) return push(m, REPEAT, (uint64_t)k, 0), 0;
+            if (!strcmp(s, loop_name(k))) return push(m, MEDIA_REPEAT, (uint64_t)k, 0), 0;
         return sd_bus_error_set_errno(e, -22);
     }
     if (!strcmp(name, "Shuffle")) {
         int on;
         if ((r = sd_bus_message_read(v, "b", &on)) < 0) return r;
-        push(m, SHUFFLE, on != 0, 0);
+        push(m, MEDIA_SHUFFLE, on != 0, 0);
     } else if (!strcmp(name, "Volume")) {
         double d;
         if ((r = sd_bus_message_read(v, "d", &d)) < 0) return r;
-        push(m, VOLUME, 0, d > 0 ? (float)(d < 1 ? d : 1) : 0);
+        push(m, MEDIA_VOLUME, 0, d > 0 ? (float)(d < 1 ? d : 1) : 0);
     } else {
         double rate; // only 1.0 is offered
         if ((r = sd_bus_message_read(v, "d", &rate)) < 0) return r;
@@ -126,27 +126,27 @@ static int call(sd_bus_message *msg, void *u, sd_bus_error *e) {
     (void)e;
     media *m = u;
     const char *name = sd_bus_message_get_member(msg);
-    if (!strcmp(name, "Next")) push(m, NEXT, 0, 0);
-    else if (!strcmp(name, "Raise")) push(m, RAISE, 0, 0);
-    else if (!strcmp(name, "Previous")) push(m, PREVIOUS, 0, 0);
-    else if (!strcmp(name, "PlayPause")) push(m, TOGGLE, 0, 0);
-    else if (!strcmp(name, "Play")) push(m, RESUME, 0, 0);
-    else if (!strcmp(name, "Pause")) push(m, PAUSE, 0, 0);
-    else if (!strcmp(name, "Stop")) push(m, PAUSE, 0, 0), push(m, SEEK, 0, 0);
+    if (!strcmp(name, "Next")) push(m, MEDIA_NEXT, 0, 0);
+    else if (!strcmp(name, "Raise")) push(m, MEDIA_RAISE, 0, 0);
+    else if (!strcmp(name, "Previous")) push(m, MEDIA_PREVIOUS, 0, 0);
+    else if (!strcmp(name, "PlayPause")) push(m, MEDIA_TOGGLE, 0, 0);
+    else if (!strcmp(name, "Play")) push(m, MEDIA_RESUME, 0, 0);
+    else if (!strcmp(name, "Pause")) push(m, MEDIA_PAUSE, 0, 0);
+    else if (!strcmp(name, "Stop")) push(m, MEDIA_PAUSE, 0, 0), push(m, MEDIA_SEEK, 0, 0);
     else if (!strcmp(name, "Seek")) {
         int64_t by;
         int r = sd_bus_message_read(msg, "x", &by);
         if (r < 0) return r;
         int64_t to = (int64_t)position(m) + by / 1000;
-        if (m->has && m->total_ms && to > (int64_t)m->total_ms) push(m, NEXT, 0, 0);
-        else if (m->has) push(m, SEEK, to > 0 ? (uint64_t)to : 0, 0);
+        if (m->has && m->total_ms && to > (int64_t)m->total_ms) push(m, MEDIA_NEXT, 0, 0);
+        else if (m->has) push(m, MEDIA_SEEK, to > 0 ? (uint64_t)to : 0, 0);
     } else if (!strcmp(name, "SetPosition")) {
         const char *track;
         int64_t us;
         int r = sd_bus_message_read(msg, "ox", &track, &us);
         if (r < 0) return r;
         if (m->has && !strcmp(track, m->track) && us >= 0 && (!m->total_ms || (uint64_t)us / 1000 <= m->total_ms))
-            push(m, SEEK, (uint64_t)us / 1000, 0);
+            push(m, MEDIA_SEEK, (uint64_t)us / 1000, 0);
     }
     return sd_bus_reply_method_return(msg, "");
 }
@@ -179,9 +179,33 @@ static const sd_bus_vtable player_table[] = {
 
 static char *copy(const uint8_t *s, size_t n) { return strndup(n ? (const char *)s : "", n); }
 
-// address "" is the session bus.
-sd_bus *bd_connect(const uint8_t *address, size_t n);
+bus_calls bd_bus;
+// The tables point to it, only so that an old library does not link. Here none is linked.
+const unsigned sd_bus_object_vtable_format = 242;
+static bool bus_there;
+
+static void bus_load(void) {
+    static const char *const libs[] = { "libsystemd.so.0", "libelogind.so.0" };
+#define X(f) #f,
+    static const char *const names[] = { BUS_CALLS(X) };
+#undef X
+    enum { CALLS = sizeof names / sizeof *names };
+    _Static_assert(sizeof bd_bus == CALLS * sizeof(void *), "a pointer for each name");
+    for (size_t i = 0; i < sizeof libs / sizeof *libs && !bus_there; i++) {
+        void *lib = dlopen(libs[i], RTLD_NOW | RTLD_LOCAL), *at[CALLS];
+        if (!lib) continue;
+        size_t n = 0;
+        while (n < CALLS && (at[n] = dlsym(lib, names[n]))) n++;
+        if (n < CALLS) { dlclose(lib); continue; }
+        memcpy(&bd_bus, at, sizeof at);
+        bus_there = true;
+    }
+}
+
 sd_bus *bd_connect(const uint8_t *address, size_t n) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, bus_load);
+    if (!bus_there) return NULL;
     sd_bus *bus = NULL;
     if (!n) return sd_bus_open_user(&bus) < 0 ? NULL : bus;
     char *a = copy(address, n);
@@ -196,7 +220,7 @@ sd_bus *bd_connect(const uint8_t *address, size_t n) {
 
 void bd_media_close(uint64_t h) {
     media *m = (media *)(uintptr_t)h;
-    sd_bus_flush_close_unref(m->bus);
+    if (m->bus) sd_bus_flush_close_unref(m->bus);
     free(m->track), free(m->title), free(m->album), free(m->artists), free(m->art), free(m->url);
     free(m);
 }

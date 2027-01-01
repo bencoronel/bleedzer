@@ -16,7 +16,7 @@ fn private_bus() -> (str, u64) needs { std.sys.Process } fails { std.sys.IoError
 fn stop(pid: u64) needs { std.sys.Process } { let _ = try std.sys.Process.kill(pid, 15) }
 
 /// Runs busctl against the bus while this thread serves the PLAYER, and returns what busctl printed.
-fn ask(m: Media, address: str, args: [str], mut got: Vec<model.ToPlayer>) -> str needs { Dbus, std.sys.Process, std.tasks.Tasks } {
+fn ask(m: Media, address: str, args: [str], mut got: Vec<MediaOrder>) -> str needs { Dbus, std.sys.Process, std.tasks.Tasks } {
     let cmd = std.sys.command("busctl")
     // busctl --address does not say hello to a bus, so the bus is named through the environment.
     cmd.env = .Some(["PATH=/usr/bin", "DBUS_SESSION_BUS_ADDRESS=$address"])
@@ -52,9 +52,9 @@ test "the desktop sees the player and can order it about" {
         assert m.next().is_none()
         assert taken(address)
         let track = model.Track { id: "-42", title: "Song", artists: [model.Artist { id: "1", name: "Ana" }, model.Artist { id: "2", name: "Bo" }], album: "LP", ms: 200000 }
-        m.show(model.Playing { track: .Some(track), at_ms: 1000, volume: 0.5 })
+        m.show(model.Playing { track: .Some(track), at_ms: 1000, volume: 0.5 }, "")
 
-        let got: Vec<model.ToPlayer> = []
+        let got: Vec<MediaOrder> = []
         let at = [address.clone()]
         let all = ask(m, at[0], ["--json=short", "call", NAME, OBJECT, "org.freedesktop.DBus.Properties", "GetAll", "s", PLAYER], mut got)
         for want in ["\"Paused\"", "/org/bleedzer/track/_42", "200000000", "\"Song\"", "\"LP\"", "[\"Ana\",\"Bo\"]", "1000000"] {
@@ -74,30 +74,11 @@ test "the desktop sees the player and can order it about" {
         let _ = ask(m, at[0], ["set-property", NAME, OBJECT, PLAYER, "Volume", "d", "0.25"], mut got)
         let _ = ask(m, at[0], ["set-property", NAME, OBJECT, PLAYER, "Shuffle", "b", "true"], mut got)
         let _ = ask(m, at[0], ["set-property", NAME, OBJECT, PLAYER, "LoopStatus", "s", "Track"], mut got)
-        let want: Vec<model.ToPlayer> = [
+        let want: Vec<MediaOrder> = [
             .Raise, .Next, .Previous, .Toggle, .Resume, .Pause, .Pause, .Seek { ms: 0 }, .Seek { ms: 6000 }, .Seek { ms: 7000 },
             .Volume(0.25), .Shuffle(true), .Repeat(.One),
         ]
-        assert got.len() == want.len()
-        for i in 0..want.len() { assert same(got[i], want[i]) }
-    }
-}
-
-fn same(a: model.ToPlayer, b: model.ToPlayer) -> bool { text(a) == text(b) }
-
-fn text(order: model.ToPlayer) -> str {
-    match order {
-        .Next => "next",
-        .Previous => "previous",
-        .Toggle => "toggle",
-        .Resume => "resume",
-        .Pause => "pause",
-        .Seek { ms } => "seek $ms",
-        .Volume(v) => "volume ${v}",
-        .Shuffle(on) => "shuffle $on",
-        .Repeat(r) => "repeat ${r}",
-        .Raise => "raise",
-        _ => "other",
+        assert got == want
     }
 }
 

@@ -1,7 +1,6 @@
-// The desktop for the desk package: the bell, the browser and the single instance.
+// The desktop for the desk package: the bell and the single instance on Linux and Mac, and the browser on Linux.
 #include <errno.h>
 #include <fcntl.h>
-#include <malloc.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -10,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -18,12 +16,32 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <malloc.h>
+#include <sys/eventfd.h>
+#endif
 
 extern char **environ;
 
+#ifdef __linux__
 int bd_wake_new(void) { return eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
 void bd_wake_ring(int fd) { uint64_t one = 1; while (write(fd, &one, 8) < 0 && errno == EINTR) {} }
 void bd_wake_clear(int fd) { uint64_t n; while (read(fd, &n, 8) < 0 && errno == EINTR) {} }
+#else
+static bool alone(int fd) { return fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && fcntl(fd, F_SETFL, O_NONBLOCK) == 0; }
+
+// A pipe: the bell is the end that is read, and this is the other one of each.
+static _Atomic int mouths[1024];
+int bd_wake_new(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return -1;
+    if (ends[0] < 1024 && alone(ends[0]) && alone(ends[1])) { mouths[ends[0]] = ends[1]; return ends[0]; }
+    close(ends[0]), close(ends[1]);
+    return -1;
+}
+void bd_wake_ring(int fd) { if (fd >= 0) while (write(mouths[fd], "!", 1) < 0 && errno == EINTR) {} }
+void bd_wake_clear(int fd) { char all[64]; for (ssize_t n; (n = read(fd, all, sizeof all)) > 0 || (n < 0 && errno == EINTR);) {} }
+#endif
 // Sleeps until fd rings, `also` (-1 for none) is readable or ms pass (-1 for ever), and clears fd.
 void bd_wake_wait(int fd, int also, int ms) {
     struct pollfd on[] = { { .fd = fd, .events = POLLIN }, { .fd = also, .events = POLLIN } };
@@ -55,8 +73,25 @@ int bd_leave_new(void) {
     }
     return leave_fd;
 }
-bool bd_leave_asked(int fd) { uint64_t n; return read(fd, &n, 8) == 8; }
+bool bd_leave_asked(int fd) { uint64_t n; return read(fd, &n, sizeof n) > 0; }
 
+static bool text(char *out, size_t cap, const uint8_t *s, size_t n) {
+    if (n >= cap || (n && memchr(s, 0, n))) return false;
+    if (n) memcpy(out, s, n);
+    out[n] = 0;
+    return true;
+}
+
+void bd_errors_to(const uint8_t *path, size_t n) {
+    char p[4096];
+    if (isatty(2) || !text(p, sizeof p, path, n)) return;
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    dup2(fd, 2);
+    close(fd);
+}
+
+#ifdef __linux__ // the Mac's are in desk_mac.m
 #define EGL_DRIVERS "__EGL_VENDOR_LIBRARY_FILENAMES"
 static bool no_egl;
 
@@ -78,16 +113,9 @@ void bd_framed(void) {
     unsetenv("WAYLAND_DISPLAY");
 }
 
-static bool text(char *out, size_t cap, const uint8_t *s, size_t n) {
-    if (n >= cap || (n && memchr(s, 0, n))) return false;
-    if (n) memcpy(out, s, n);
-    out[n] = 0;
-    return true;
-}
-
 // Runs "program arg" in a session of its own, so that it outlives us and leaves no zombie. 0 on success.
 int32_t bd_spawn(const uint8_t *program, size_t program_n, const uint8_t *arg, size_t arg_n) {
-    char p[512], a[4096];
+    char p[4096], a[4096];
     if (!text(p, sizeof p, program, program_n) || !text(a, sizeof a, arg, arg_n)) return -1;
     posix_spawn_file_actions_t files;
     posix_spawnattr_t attr;
@@ -115,13 +143,57 @@ int32_t bd_spawn(const uint8_t *program, size_t program_n, const uint8_t *arg, s
     return child > 0 && status == 0 ? 0 : -1;
 }
 
+// Here secret-tool and xdg-mime do this, called from desk.blood and link.blood.
+int64_t bd_key_load(const uint8_t *app, size_t app_n, uint8_t *out, size_t cap) { (void)app, (void)app_n, (void)out, (void)cap; return -1; }
+int32_t bd_key_save(const uint8_t *app, size_t app_n, const uint8_t *secret, size_t n) { (void)app, (void)app_n, (void)secret, (void)n; return -1; }
+int32_t bd_key_forget(const uint8_t *app, size_t app_n) { (void)app, (void)app_n; return -1; }
+int32_t bd_link_take(void) { return -1; }
+int32_t bd_link_back(void) { return -1; }
+#endif
+
 #define MESSAGE 4096
 
+#ifdef __linux__
 static bool same_user(int fd) {
     struct ucred who;
     socklen_t n = sizeof who;
     return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0 && who.uid == getuid();
 }
+static int line(bool waits) { return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | (waits ? 0 : SOCK_NONBLOCK), 0); }
+#else
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+static bool same_user(int fd) {
+    uid_t who;
+    gid_t group;
+    return getpeereid(fd, &who, &group) == 0 && who == getuid();
+}
+static int line(bool waits) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    // Without the last one, a first instance that closes early would end this one.
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && (waits || fcntl(fd, F_SETFL, O_NONBLOCK) == 0)
+        && setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &(int){ 1 }, sizeof(int)) == 0) return fd;
+    close(fd);
+    return -1;
+}
+#endif
+
+// Gives the message to the one that listens there. 0, 1 if nobody does, or -1.
+static int hand(const struct sockaddr_un *to, const void *message, size_t n) {
+    int fd = line(true);
+    if (fd < 0) return -1;
+    int e = connect(fd, (const struct sockaddr *)to, sizeof *to) != 0 ? 1 : same_user(fd) && send(fd, message, n, MSG_NOSIGNAL) == (ssize_t)n ? 0 : -1;
+    close(fd);
+    return e;
+}
+
+#ifndef __linux__
+// The Mac tells an address to the one that runs, and not in the arguments of another: it goes the same way from here.
+static struct sockaddr_un here;
+void bd_hand(const char *message, size_t n) { if (here.sun_path[0] && n <= MESSAGE) hand(&here, message, n); }
+#endif
 
 // The first instance holds a lock on <path>.lock and listens on <path>. Returns the listening socket
 // for it, -2 once the message has been handed to the one that already runs, or -1 on failure.
@@ -135,8 +207,11 @@ int32_t bd_single_open(const uint8_t *path, size_t path_n, const uint8_t *messag
     if (lock < 0) return -1;
     if (flock(lock, LOCK_EX | LOCK_NB) == 0) {
         unlink(to.sun_path); // left by one that crashed
-        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        int fd = line(false);
         if (fd >= 0 && bind(fd, (struct sockaddr *)&to, sizeof to) == 0 && chmod(to.sun_path, 0600) == 0 && listen(fd, 8) == 0) {
+#ifndef __linux__
+            here = to;
+#endif
             *lock_out = lock;
             return fd;
         }
@@ -146,14 +221,8 @@ int32_t bd_single_open(const uint8_t *path, size_t path_n, const uint8_t *messag
     }
     close(lock);
     for (int tries = 0; tries < 40; tries++) { // the first one may not listen yet
-        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (fd < 0) return -1;
-        if (connect(fd, (struct sockaddr *)&to, sizeof to) == 0) {
-            bool sent = same_user(fd) && send(fd, message, message_n, MSG_NOSIGNAL) == (ssize_t)message_n;
-            close(fd);
-            return sent ? -2 : -1;
-        }
-        close(fd);
+        int e = hand(&to, message, message_n);
+        if (e <= 0) return e ? -1 : -2;
         nanosleep(&(struct timespec){ .tv_nsec = 50000000 }, NULL);
     }
     return -1;
@@ -162,8 +231,14 @@ int32_t bd_single_open(const uint8_t *path, size_t path_n, const uint8_t *messag
 // The next message from another instance: its length, or -1 when none waits. out holds MESSAGE + 1.
 int64_t bd_single_next(int32_t listener, uint8_t *out, size_t cap) {
     for (;;) {
+#ifdef __linux__
         int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
         if (fd < 0) return -1;
+#else
+        int fd = accept(listener, NULL, NULL);
+        if (fd < 0) return -1;
+        if (!alone(fd)) { close(fd); continue; }
+#endif
         size_t n = 0;
         bool whole = false;
         struct timespec start, now;

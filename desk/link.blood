@@ -30,17 +30,27 @@ priv fn desktop_path(p: Places) -> str { "${p.data}/applications/$OURS" }
 priv fn note_path(p: Places) -> str { "${p.state}/bleedzer/deezer-handler" }
 
 /// Makes this program the handler of `deezer://`. Call it before opening the browser.
-pub fn Link.take() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed } {
+pub fn Link.take() needs { System, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed } {
+    if !std.os.linux() {
+        let done = System.link_take()
+        if done != 0 { fail Failed { why: if done == -2 { "another app is keeping deezer://" } else { "could not set up the deezer:// link" } } }
+        return
+    }
     let p = places()?
     let exe = std.sys.Process.self_path() catch { _ => fail Failed { why: "cannot tell where Bleedzer is" } }
     take_in(p, exe)?
 }
 
 /// Returns `deezer://` to whoever had it, unless the person has given it to another meanwhile.
-pub fn Link.give_back() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed } { give_back_in(places()?)? }
+pub fn Link.give_back() needs { System, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed } { if std.os.linux() { give_back_in(places()?)? } else { system_back()? } }
 
 /// For the start of the app, once it knows it is the only instance: gives back what a crash left.
-pub fn Link.recover() needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed } { recover_in(places()?)? }
+pub fn Link.recover() needs { System, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed } { if std.os.linux() { recover_in(places()?)? } else { system_back()? } }
+
+/// Does nothing when it was not taken.
+priv fn system_back() needs { System } fails { Failed } {
+    if System.link_back() != 0 { fail Failed { why: "could not give back the deezer:// link" } }
+}
 
 /// The `Exec` value that runs `path` with the address. A path with reserved characters is quoted (and escaped
 /// once more, as any value is) after `env`: `xdg-mime` takes the first word as it stands to see if the app exists.
