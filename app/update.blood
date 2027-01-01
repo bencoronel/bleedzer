@@ -6,7 +6,7 @@ namespace bleedzer
 priv const LAST: str = "https://api.github.com/repos/bencoronel/bleedzer/releases/latest"
 priv const DOWNLOADS: str = "https://github.com/bencoronel/bleedzer/releases/download/"
 /// The Ed25519 key, in hexadecimal, that every package has to be signed with. tools/sign.sh --new-key writes it; while it is empty nothing is put in place.
-priv const SIGNED_BY: str = ""
+priv const SIGNED_BY: str = "5a1e6baac50ebed74a94fb35608520abaff3670631e9ef1d9502af171c361edc"
 /// The largest package, and what it may unpack to.
 priv const PACKED: u64 = 100_000_000
 priv const UNPACKED: u64 = 400_000_000
