@@ -20,7 +20,7 @@ fi
 
 if [ -x bin/bleedzer ]; then
     built=bin/bleedzer
-    install -Dm644 -t "$home/lib" lib/libwgpu_native.so
+    install -Dm644 -t "$home/lib" lib/*
 else
     . ./env.sh
     blood build bleedzer.main -o out/bleedzer
@@ -29,6 +29,8 @@ fi
 # The program looks for its fonts in ../assets/fonts.
 install -Dm755 "$built" "$home/bin/bleedzer"
 install -Dm644 -t "$home/assets/fonts" assets/fonts/*
+# Only a packaged one updates itself.
+if [ "$built" = bin/bleedzer ] && [ -f version ]; then install -Dm644 version "$home/version"; else rm -f "$home/version"; fi
 mkdir -p "$(dirname "$command")" "$(dirname "$entry")"
 ln -sf "$home/bin/bleedzer" "$command"
 install -Dm644 assets/icons/bleedzer.svg "$icons/scalable/apps/bleedzer.svg"

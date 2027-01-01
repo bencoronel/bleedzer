@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  BLOOD: 0.0.25
-  BLOOD_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+  BLOOD: 0.0.30
+  BLOOD_SHA256: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
 
 jobs:
   build:
@@ -20,14 +20,20 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Without it the version could not be signed: better now than after the whole build.
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          grep -qE '^priv const SIGNED_BY: str = "[0-9a-f]{64}"$' app/update.blood
 
       - name: Install the system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 lld-19 patchelf unzip \
-            libcurl4-openssl-dev libmpv-dev libsystemd-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
+            libcurl4-openssl-dev libpulse-dev libsystemd-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
             libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev libvulkan-dev dbus xdg-utils libsecret-tools
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+
+      - run: sudo env "PATH=$PATH" tools/ffmpeg.sh /usr/local
 
       - name: Install Blood and wgpu-native
         run: |
@@ -39,27 +45,82 @@ jobs:
           sudo tools/setup.sh
 
       - run: blood pkg fetch
-      - run: blood check
-      - run: blood lint
-      - run: blood test
+      - run: tools/check.sh
       - run: tools/package.sh
+      # The program compares it with the next one: a wrong one would never update, or never stop.
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: test "$(cat out/bleedzer-linux-x86_64/version)" = "$GITHUB_REF_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bleedzer-linux-x86_64
-          path: out/bleedzer-linux-x86_64.tar.gz*
+          path: |
+            out/bleedzer-linux-x86_64.tar.gz*
+            out/ffmpeg-*.tar.xz
+          if-no-files-found: error
+
+  windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Without it the version could not be signed: better now than after the whole build.
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          grep -qE '^priv const SIGNED_BY: str = "[0-9a-f]{64}"$' app/update.blood
+
+      - name: Install the tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 clang-tools-19 lld-19 llvm-19 libarchive-tools librsvg2-bin imagemagick python3-venv wine xvfb xauth
+          # The scripts call them without a number, and those of the system are older.
+          sudo ln -sf /usr/lib/llvm-19/bin/* /usr/bin/
+
+      - name: Install Blood
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - run: tools/windows/sdk.sh --accept-license
+      - run: tools/windows/deps.sh
+      # The tray wants a screen, and a new Wine would wait for someone to say whether to download Mono.
+      - run: xvfb-run -a tools/windows/test.sh
+        env:
+          WINEDLLOVERRIDES: mscoree,mshtml=
+      - run: blood pkg fetch
+      - run: tools/windows/package.sh
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: test "$(cat out/bleedzer-windows-x86_64/version)" = "$GITHUB_REF_NAME"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bleedzer-windows-x86_64
+          path: |
+            out/bleedzer-windows-x86_64.zip*
+            out/bleedzer-windows-x86_64.tar.gz
           if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      # For tools/sign.sh, and the public key in the source of this version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bleedzer-linux-x86_64
-      - run: gh release create "$GITHUB_REF_NAME" bleedzer-linux-x86_64.tar.gz* --repo "$GITHUB_REPOSITORY" --title "Bleedzer $GITHUB_REF_NAME" --generate-notes
+          pattern: bleedzer-*
+          merge-multiple: true
+      # Each bleedzer-SYSTEM.tar.gz is what the program of that system looks for when it updates itself, and it refuses one without
+      # its .sig. This fails without the secret, without a public key in the source, or when they are not a pair: then nothing is published.
+      - run: tools/sign.sh bleedzer-linux-x86_64.tar.gz bleedzer-windows-x86_64.tar.gz
+        env:
+          BLEEDZER_SIGNING_KEY: ${{ secrets.BLEEDZER_SIGNING_KEY }}
+      - run: gh release create "$GITHUB_REF_NAME" bleedzer-*.tar.gz* bleedzer-*.zip* ffmpeg-*.tar.xz --repo "$GITHUB_REPOSITORY" --title "Bleedzer $GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
